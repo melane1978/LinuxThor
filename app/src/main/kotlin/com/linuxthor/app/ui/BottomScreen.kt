@@ -418,10 +418,18 @@ private fun GameListPod(
 @Composable
 private fun DesktopAppsPod(state: ThorUiState, viewModel: ThorViewModel) {
     val palette = LocalLinuxPalette.current
-    val apps = state.installedApps
+    val apps = state.orderedDesktopApps
     val pinnedList = state.settings.pinnedAppPackages
     val pinnedSet = pinnedList.toSet()
-    val focusedTopPkg = state.topDesktopApps.getOrNull(state.selectedAppIndex)?.packageName
+    val safeSelectedIdx = state.selectedAppIndex.coerceIn(0, (apps.size - 1).coerceAtLeast(0))
+    val gridState = rememberLazyGridState()
+
+    // Keep the focused app visible when navigating the bottom grid with D-pad/stick
+    LaunchedEffect(safeSelectedIdx, apps.size) {
+        if (apps.isNotEmpty() && safeSelectedIdx in apps.indices) {
+            gridState.animateScrollToItem(safeSelectedIdx)
+        }
+    }
 
     Column(modifier = Modifier.fillMaxSize()) {
         Row(
@@ -440,15 +448,16 @@ private fun DesktopAppsPod(state: ThorUiState, viewModel: ThorViewModel) {
         Spacer(modifier = Modifier.height(4.dp))
 
         LazyVerticalGrid(
+            state = gridState,
             columns = GridCells.Fixed(4),
             contentPadding = PaddingValues(2.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
             modifier = Modifier.weight(1f).fillMaxWidth()
         ) {
-            itemsIndexed(apps, key = { _, a -> a.packageName }) { _, app ->
+            itemsIndexed(apps, key = { _, a -> a.packageName }) { idx, app ->
                 val isPinned = app.packageName in pinnedSet
-                val isSelected = app.packageName == focusedTopPkg
+                val isSelected = idx == safeSelectedIdx
                 val iconBmp = state.appIconMap[app.packageName]
                 Surface(
                     color = if (isSelected) palette.accent.copy(alpha = 0.24f)
