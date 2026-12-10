@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.linuxthor.app.state.ControlScreen
 import com.linuxthor.app.state.ThorViewModel
 import com.linuxthor.app.ui.TopScreen
 import com.linuxthor.app.ui.theme.LinuxThorTheme
@@ -130,6 +131,13 @@ class MainActivity : ComponentActivity() {
     override fun dispatchKeyEvent(event: KeyEvent): Boolean {
         if (gamepadController.handleKeyEvent(event, viewModel, isSecondaryDisplay = false)) return true
         return super.dispatchKeyEvent(event)
+    }
+
+    override fun dispatchTouchEvent(ev: MotionEvent?): Boolean {
+        if (ev?.actionMasked == MotionEvent.ACTION_DOWN) {
+            viewModel.setControlScreen(ControlScreen.TOP)
+        }
+        return super.dispatchTouchEvent(ev)
     }
 
     override fun dispatchGenericMotionEvent(event: MotionEvent?): Boolean {

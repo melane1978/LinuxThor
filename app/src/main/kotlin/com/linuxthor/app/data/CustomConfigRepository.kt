@@ -107,70 +107,104 @@ object CustomConfigRepository {
         encodeDefaults = true
     }
 
-    fun resolveConfigFile(romRoots: List<String>): File {
+    fun resolveConfigFile(romRoots: List<String>, fallbackDir: File? = null): File {
         val existing = romRoots
             .map { File(it, FILE_NAME) }
             .firstOrNull { it.exists() && it.isFile }
         if (existing != null) return existing
-        val primaryRoot = romRoots.firstOrNull()?.takeIf { it.isNotBlank() } ?: "/storage/emulated/0/ROMs"
-        return File(primaryRoot, FILE_NAME)
+        val primaryRoot = romRoots.firstOrNull()?.takeIf { it.isNotBlank() }
+        if (primaryRoot != null) {
+            return File(primaryRoot, FILE_NAME)
+        }
+        return if (fallbackDir != null) {
+            File(fallbackDir, FILE_NAME)
+        } else {
+            File("/storage/emulated/0/ROMs", FILE_NAME)
+        }
     }
 
-    fun load(romRoots: List<String>): CustomThorConfig {
-        val file = resolveConfigFile(romRoots)
-        if (!file.exists() || !file.canRead()) return CustomThorConfig()
-        return runCatching {
-            json.decodeFromString<CustomThorConfig>(file.readText())
-        }.getOrElse { CustomThorConfig() }
+    fun load(romRoots: List<String>, fallbackDir: File? = null): CustomThorConfig {
+        val primary = resolveConfigFile(romRoots, fallbackDir)
+        if (primary.exists() && primary.canRead()) {
+            val parsed = runCatching {
+                json.decodeFromString<CustomThorConfig>(primary.readText())
+            }.getOrNull()
+            if (parsed != null) return parsed
+        }
+        val fallbackFile = fallbackDir?.let { File(it, FILE_NAME) }
+        if (fallbackFile != null && fallbackFile.exists() && fallbackFile.canRead()) {
+            return runCatching {
+                json.decodeFromString<CustomThorConfig>(fallbackFile.readText())
+            }.getOrElse { CustomThorConfig() }
+        }
+        return CustomThorConfig()
     }
 
     fun parseJson(rawJson: String): CustomThorConfig {
         return json.decodeFromString<CustomThorConfig>(rawJson)
     }
 
-    fun save(romRoots: List<String>, config: CustomThorConfig): File? {
-        val file = resolveConfigFile(romRoots)
-        return runCatching {
-            file.parentFile?.mkdirs()
-            file.writeText(json.encodeToString(config))
-            file
+    fun save(romRoots: List<String>, config: CustomThorConfig, fallbackDir: File? = null): File? {
+        val encoded = json.encodeToString(config)
+        val primary = resolveConfigFile(romRoots, fallbackDir)
+        val primarySaved = runCatching {
+            primary.parentFile?.mkdirs()
+            primary.writeText(encoded)
+            primary
         }.getOrNull()
+
+        // Also mirror to app-private storage so custom bindings persist even if external ROM storage is read-only
+        val fallbackSaved = fallbackDir?.let { dir ->
+            val fallbackFile = File(dir, FILE_NAME)
+            if (fallbackFile.absolutePath == primary.absolutePath) {
+                primarySaved
+            } else {
+                runCatching {
+                    dir.mkdirs()
+                    fallbackFile.writeText(encoded)
+                    fallbackFile
+                }.getOrNull()
+            }
+        }
+        return primarySaved ?: fallbackSaved
     }
 
     /**
      * Ensures a readable starter template exists on storage when the user taps "Reload JSON".
      */
-    fun ensureTemplateFile(romRoots: List<String>): File? {
-        val file = resolveConfigFile(romRoots)
+    fun ensureTemplateFile(romRoots: List<String>, fallbackDir: File? = null): File? {
+        val file = resolveConfigFile(romRoots, fallbackDir)
         if (file.exists()) return file
-        return save(romRoots, CustomThorConfig())
+        return save(romRoots, CustomThorConfig(), fallbackDir)
     }
 
     fun addOrUpdateEmulator(
         romRoots: List<String>,
-        entry: CustomEmulatorConfig
+        entry: CustomEmulatorConfig,
+        fallbackDir: File? = null
     ): CustomThorConfig {
-        val current = load(romRoots)
+        val current = load(romRoots, fallbackDir)
         val filtered = current.customEmulators.filterNot {
             it.platformId.equals(entry.platformId, ignoreCase = true) && it.id == entry.id
         }
         val updated = current.copy(customEmulators = filtered + entry)
-        save(romRoots, updated)
+        save(romRoots, updated, fallbackDir)
         return updated
     }
 
     fun removeEmulator(
         romRoots: List<String>,
         platformId: String,
-        emulatorId: String
+        emulatorId: String,
+        fallbackDir: File? = null
     ): CustomThorConfig {
-        val current = load(romRoots)
+        val current = load(romRoots, fallbackDir)
         val updated = current.copy(
             customEmulators = current.customEmulators.filterNot {
                 it.platformId.equals(platformId, ignoreCase = true) && it.id == emulatorId
             }
         )
-        save(romRoots, updated)
+        save(romRoots, updated, fallbackDir)
         return updated
     }
 }

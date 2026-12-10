@@ -26,6 +26,10 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.relocation.BringIntoViewRequester
+import androidx.compose.foundation.relocation.bringIntoViewRequester
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
@@ -69,6 +73,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -93,6 +98,7 @@ import com.linuxthor.app.data.LinuxThemePreset
 import com.linuxthor.app.data.PlatformRegistry
 import com.linuxthor.app.data.SurfaceStyle
 import com.linuxthor.app.launcher.EmulatorLauncher
+import com.linuxthor.app.state.ControlScreen
 import com.linuxthor.app.state.ThorUiState
 import com.linuxthor.app.state.ThorViewModel
 import com.linuxthor.app.ui.theme.LocalLinuxPalette
@@ -118,10 +124,22 @@ fun BottomScreen(
             ?.let { runCatching { BitmapFactory.decodeFile(it)?.asImageBitmap() }.getOrNull() }
     }
 
+    val isBottomFocused = !embeddedInTopScreen &&
+        state.secondaryDisplayConnected &&
+        !state.settings.singleScreenMode &&
+        state.activeControlScreen == ControlScreen.BOTTOM
+
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
+            .then(
+                if (isBottomFocused) {
+                    Modifier.border(2.dp, palette.accent.copy(alpha = 0.85f))
+                } else {
+                    Modifier
+                }
+            )
     ) {
         if (!embeddedInTopScreen) {
             if (wallpaperBitmap != null) {
@@ -193,22 +211,39 @@ fun BottomScreen(
 
             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                 when (state.activePod) {
-                    BottomPod.HOME -> DesktopAppsPod(state = state, viewModel = viewModel)
-                    BottomPod.CONSOLES -> ConsolesPod(state = state, viewModel = viewModel)
+                    BottomPod.HOME -> DesktopAppsPod(
+                        state = state,
+                        viewModel = viewModel,
+                        isBottomFocused = isBottomFocused
+                    )
+                    BottomPod.CONSOLES -> ConsolesPod(
+                        state = state,
+                        viewModel = viewModel,
+                        isBottomFocused = isBottomFocused
+                    )
                     BottomPod.FAVORITES -> GameListPod(
                         games = state.currentGames,
+                        selectedIndex = state.selectedGameIndex,
+                        isBottomFocused = isBottomFocused,
                         emptyText = "No favorites yet. Press Y on a game to add it.",
                         viewModel = viewModel
                     )
                     BottomPod.RECENT -> GameListPod(
                         games = state.currentGames,
+                        selectedIndex = state.selectedGameIndex,
+                        isBottomFocused = isBottomFocused,
                         emptyText = "Play any game and it will appear here.",
                         viewModel = viewModel
                     )
-                    BottomPod.SEARCH -> SearchPod(state = state, viewModel = viewModel)
+                    BottomPod.SEARCH -> SearchPod(
+                        state = state,
+                        viewModel = viewModel,
+                        isBottomFocused = isBottomFocused
+                    )
                     BottomPod.SETTINGS -> SettingsPod(
                         state = state,
                         viewModel = viewModel,
+                        isBottomFocused = isBottomFocused,
                         onPickWallpaper = onPickWallpaper,
                         onPickBgm = onPickBgm,
                         onPickRomFolder = onPickRomFolder,
@@ -272,11 +307,25 @@ private fun podIcon(pod: BottomPod): ImageVector = when (pod) {
 }
 
 @Composable
-private fun ConsolesPod(state: ThorUiState, viewModel: ThorViewModel) {
+private fun ConsolesPod(
+    state: ThorUiState,
+    viewModel: ThorViewModel,
+    isBottomFocused: Boolean
+) {
     val palette = LocalLinuxPalette.current
     val platforms = state.visiblePlatforms
+    val gridState = rememberLazyGridState()
+    val selectedIdx = platforms.indexOfFirst { it.id == state.selectedPlatformId }
+
+    // Keep the highlighted console card visible when navigating with stick/D-pad or L1/R1
+    LaunchedEffect(selectedIdx, platforms.size) {
+        if (selectedIdx in platforms.indices) {
+            gridState.animateScrollToItem(selectedIdx)
+        }
+    }
 
     LazyVerticalGrid(
+        state = gridState,
         columns = GridCells.Fixed(3),
         contentPadding = PaddingValues(2.dp),
         horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -289,11 +338,11 @@ private fun ConsolesPod(state: ThorUiState, viewModel: ThorViewModel) {
             val pColor = Color(spec.accentColorHex)
 
             Surface(
-                color = if (selected) pColor.copy(alpha = 0.24f) else palette.surface,
+                color = if (selected) pColor.copy(alpha = if (isBottomFocused) 0.34f else 0.22f) else palette.surface,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(
-                    width = if (selected) 2.dp else 1.dp,
-                    color = if (selected) pColor else palette.border
+                    width = if (selected) (if (isBottomFocused) 2.5.dp else 2.dp) else 1.dp,
+                    color = if (selected) (if (isBottomFocused) palette.accent else pColor) else palette.border
                 ),
                 modifier = Modifier
                     .fillMaxWidth()
@@ -348,6 +397,8 @@ private fun ConsolesPod(state: ThorUiState, viewModel: ThorViewModel) {
 @Composable
 private fun GameListPod(
     games: List<GameItem>,
+    selectedIndex: Int,
+    isBottomFocused: Boolean,
     emptyText: String,
     viewModel: ThorViewModel
 ) {
@@ -359,23 +410,35 @@ private fun GameListPod(
         return
     }
 
+    val safeSelectedIdx = selectedIndex.coerceIn(0, games.lastIndex)
+    val listState = rememberLazyListState()
+
+    // Scroll the bottom game list along with joystick/D-pad selection
+    LaunchedEffect(safeSelectedIdx, games.size) {
+        if (safeSelectedIdx in games.indices) {
+            listState.animateScrollToItem(safeSelectedIdx)
+        }
+    }
+
     LazyColumn(
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(6.dp),
         modifier = Modifier.fillMaxSize()
     ) {
-        items(games, key = { it.id }) { game ->
+        itemsIndexed(games, key = { _, g -> g.id }) { idx, game ->
             val spec = PlatformRegistry.findById(game.platformId)
             val pColor = spec?.let { Color(it.accentColorHex) } ?: palette.accent
+            val isSelected = idx == safeSelectedIdx
             Surface(
-                color = palette.surface,
+                color = if (isSelected) palette.accent.copy(alpha = if (isBottomFocused) 0.24f else 0.14f) else palette.surface,
                 shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, palette.border),
+                border = BorderStroke(
+                    width = if (isSelected) 2.dp else 1.dp,
+                    color = if (isSelected) palette.accent else palette.border
+                ),
                 modifier = Modifier
                     .fillMaxWidth()
-                    .clickable {
-                        val idx = games.indexOfFirst { it.id == game.id }
-                        if (idx >= 0) viewModel.selectGameIndex(idx)
-                    }
+                    .clickable { viewModel.selectGameIndex(idx) }
             ) {
                 Row(
                     modifier = Modifier
@@ -416,7 +479,11 @@ private fun GameListPod(
 }
 
 @Composable
-private fun DesktopAppsPod(state: ThorUiState, viewModel: ThorViewModel) {
+private fun DesktopAppsPod(
+    state: ThorUiState,
+    viewModel: ThorViewModel,
+    isBottomFocused: Boolean
+) {
     val palette = LocalLinuxPalette.current
     val apps = state.orderedDesktopApps
     val pinnedList = state.settings.pinnedAppPackages
@@ -440,9 +507,13 @@ private fun DesktopAppsPod(state: ThorUiState, viewModel: ThorViewModel) {
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = "Tap pin to customize Top 5 bar on upper screen (${pinnedSet.size}/5)",
+                text = if (isBottomFocused) {
+                    "Bottom control active • Y to pin Top 5 (${pinnedSet.size}/5)"
+                } else {
+                    "Tap pin to customize Top 5 bar on upper screen (${pinnedSet.size}/5)"
+                },
                 style = MaterialTheme.typography.labelSmall,
-                color = palette.textSecondary
+                color = if (isBottomFocused) palette.accent else palette.textSecondary
             )
         }
         Spacer(modifier = Modifier.height(4.dp))
@@ -529,7 +600,11 @@ private fun DesktopAppsPod(state: ThorUiState, viewModel: ThorViewModel) {
 }
 
 @Composable
-private fun SearchPod(state: ThorUiState, viewModel: ThorViewModel) {
+private fun SearchPod(
+    state: ThorUiState,
+    viewModel: ThorViewModel,
+    isBottomFocused: Boolean
+) {
     val palette = LocalLinuxPalette.current
     Column(modifier = Modifier.fillMaxSize()) {
         OutlinedTextField(
@@ -556,6 +631,8 @@ private fun SearchPod(state: ThorUiState, viewModel: ThorViewModel) {
         Spacer(modifier = Modifier.height(6.dp))
         GameListPod(
             games = state.currentGames,
+            selectedIndex = state.selectedGameIndex,
+            isBottomFocused = isBottomFocused,
             emptyText = "Type to filter across all ${state.allGames.size} games.",
             viewModel = viewModel
         )
@@ -563,16 +640,46 @@ private fun SearchPod(state: ThorUiState, viewModel: ThorViewModel) {
 }
 
 @Composable
+private fun SettingsFocusBox(
+    focused: Boolean,
+    modifier: Modifier = Modifier,
+    shape: RoundedCornerShape = RoundedCornerShape(10.dp),
+    content: @Composable () -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    val bringIntoView = remember { BringIntoViewRequester() }
+    LaunchedEffect(focused) {
+        if (focused) bringIntoView.bringIntoView()
+    }
+    Box(
+        modifier = modifier
+            .bringIntoViewRequester(bringIntoView)
+            .then(
+                if (focused) {
+                    Modifier
+                        .clip(shape)
+                        .border(2.dp, palette.accent, shape)
+                } else {
+                    Modifier
+                }
+            )
+    ) {
+        content()
+    }
+}
+
+@Composable
 private fun SettingsPod(
     state: ThorUiState,
     viewModel: ThorViewModel,
+    isBottomFocused: Boolean,
     onPickWallpaper: () -> Unit,
     onPickBgm: () -> Unit,
     onPickRomFolder: () -> Unit,
     onOpenHomeSettings: () -> Unit
 ) {
     val palette = LocalLinuxPalette.current
-    var subTab by remember { mutableIntStateOf(0) } // 0=Personalization, 1=Emulators, 2=Library
+    val subTab = state.settingsSubTab.coerceIn(0, 2)
     val tabLabels = listOf("Personalization", "Emulators", "Library & System")
 
     Column(modifier = Modifier.fillMaxSize()) {
@@ -585,7 +692,7 @@ private fun SettingsPod(
                         .clip(RoundedCornerShape(8.dp))
                         .background(if (active) palette.accent else palette.surface)
                         .border(1.dp, if (active) palette.accent else palette.border, RoundedCornerShape(8.dp))
-                        .clickable { subTab = idx }
+                        .clickable { viewModel.setSettingsSubTab(idx) }
                         .padding(vertical = 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
@@ -602,9 +709,9 @@ private fun SettingsPod(
         Spacer(modifier = Modifier.height(8.dp))
 
         when (subTab) {
-            0 -> PersonalizationTab(state, viewModel, onPickWallpaper, onPickBgm)
-            1 -> EmulatorsTab(state, viewModel)
-            else -> LibraryTab(state, viewModel, onPickRomFolder, onOpenHomeSettings)
+            0 -> PersonalizationTab(state, viewModel, isBottomFocused, onPickWallpaper, onPickBgm)
+            1 -> EmulatorsTab(state, viewModel, isBottomFocused)
+            else -> LibraryTab(state, viewModel, isBottomFocused, onPickRomFolder, onOpenHomeSettings)
         }
     }
 }
@@ -613,11 +720,45 @@ private fun SettingsPod(
 private fun PersonalizationTab(
     state: ThorUiState,
     viewModel: ThorViewModel,
+    isBottomFocused: Boolean,
     onPickWallpaper: () -> Unit,
     onPickBgm: () -> Unit
 ) {
     val palette = LocalLinuxPalette.current
     val s = state.settings
+    val presets = LinuxThemePreset.entries
+    val surfaceStyles = SurfaceStyle.entries
+    val layoutModes = GameLayoutMode.entries
+
+    // Build flat action list in visual order so joystick/D-pad and A navigate every control
+    val actions = mutableListOf<() -> Unit>()
+    presets.forEach { preset -> actions += { viewModel.setThemePreset(preset) } }
+    surfaceStyles.forEach { style -> actions += { viewModel.setSurfaceStyle(style) } }
+    layoutModes.forEach { mode -> actions += { viewModel.setLayoutMode(mode) } }
+    actions += { viewModel.setSingleScreenMode(!s.singleScreenMode) }
+    actions += { viewModel.setNowPlayingBottomScreen(!s.nowPlayingBottomScreen) }
+    actions += { viewModel.setClickSoundsEnabled(!s.uiClickSoundsEnabled) }
+    actions += { viewModel.setHapticsEnabled(!s.hapticsEnabled) }
+    actions += { viewModel.setBgmEnabled(!s.bgmEnabled) }
+    actions += { onPickWallpaper() }
+    if (s.customWallpaperPath != null) {
+        actions += { viewModel.setCustomWallpaperPath(null) }
+    }
+    actions += { onPickBgm() }
+
+    val latestActions by rememberUpdatedState(actions)
+    LaunchedEffect(actions.size) {
+        viewModel.updateSettingsItemCount(actions.size)
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.settingsActivateEvents.collect {
+            val idx = viewModel.uiState.value.settingsFocusIndex
+            latestActions.getOrNull(idx)?.invoke()
+        }
+    }
+
+    fun isFocused(idx: Int): Boolean = isBottomFocused && state.settingsFocusIndex == idx
+    var cursor = 0
 
     Column(
         modifier = Modifier
@@ -630,109 +771,271 @@ private fun PersonalizationTab(
             modifier = Modifier.fillMaxWidth(),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            LinuxThemePreset.entries.forEach { preset ->
+            presets.forEach { preset ->
+                val idx = cursor++
                 val active = s.themePreset == preset
                 val accent = Color(preset.accentHex)
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .clip(RoundedCornerShape(8.dp))
-                        .background(if (active) accent.copy(alpha = 0.25f) else palette.surface)
-                        .border(1.5.dp, if (active) accent else palette.border, RoundedCornerShape(8.dp))
-                        .clickable { viewModel.setThemePreset(preset) }
-                        .padding(vertical = 8.dp, horizontal = 4.dp),
-                    contentAlignment = Alignment.Center
+                SettingsFocusBox(
+                    focused = isFocused(idx),
+                    shape = RoundedCornerShape(8.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(
-                        text = preset.badgeText,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) accent else palette.textPrimary,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (active) accent.copy(alpha = 0.25f) else palette.surface)
+                            .border(1.5.dp, if (active) accent else palette.border, RoundedCornerShape(8.dp))
+                            .clickable {
+                                viewModel.setSettingsFocusIndex(idx)
+                                viewModel.setThemePreset(preset)
+                            }
+                            .padding(vertical = 8.dp, horizontal = 4.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Text(
+                            text = preset.badgeText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) accent else palette.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1
+                        )
+                    }
                 }
             }
         }
 
         // Surface & layout toggles
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            SurfaceStyle.entries.forEach { style ->
+            surfaceStyles.forEach { style ->
+                val idx = cursor++
                 val active = s.surfaceStyle == style
-                OutlinedButton(
-                    onClick = { viewModel.setSurfaceStyle(style) },
-                    border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                SettingsFocusBox(
+                    focused = isFocused(idx),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(style.label, fontSize = 11.sp, color = if (active) palette.accent else palette.textSecondary)
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.setSettingsFocusIndex(idx)
+                            viewModel.setSurfaceStyle(style)
+                        },
+                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        Text(style.label, fontSize = 11.sp, color = if (active) palette.accent else palette.textSecondary)
+                    }
                 }
             }
-            GameLayoutMode.entries.forEach { mode ->
+            layoutModes.forEach { mode ->
+                val idx = cursor++
                 val active = s.layoutMode == mode
-                OutlinedButton(
-                    onClick = { viewModel.setLayoutMode(mode) },
-                    border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
-                    modifier = Modifier.weight(1f),
-                    contentPadding = PaddingValues(vertical = 4.dp)
+                SettingsFocusBox(
+                    focused = isFocused(idx),
+                    shape = RoundedCornerShape(20.dp),
+                    modifier = Modifier.weight(1f)
                 ) {
-                    Text(mode.label, fontSize = 11.sp, color = if (active) palette.accent else palette.textSecondary)
+                    OutlinedButton(
+                        onClick = {
+                            viewModel.setSettingsFocusIndex(idx)
+                            viewModel.setLayoutMode(mode)
+                        },
+                        border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                        modifier = Modifier.fillMaxWidth(),
+                        contentPadding = PaddingValues(vertical = 4.dp)
+                    ) {
+                        Text(mode.label, fontSize = 11.sp, color = if (active) palette.accent else palette.textSecondary)
+                    }
                 }
             }
         }
 
-        SettingSwitchRow("Single-Screen Mode (keep all UI on top screen)", s.singleScreenMode) {
-            viewModel.setSingleScreenMode(it)
+        val singleIdx = cursor++
+        SettingsFocusBox(focused = isFocused(singleIdx), modifier = Modifier.fillMaxWidth()) {
+            SettingSwitchRow("Single-Screen Mode (keep all UI on top screen)", s.singleScreenMode) {
+                viewModel.setSettingsFocusIndex(singleIdx)
+                viewModel.setSingleScreenMode(it)
+            }
         }
-        SettingSwitchRow("Now Playing Screen (bottom display in games)", s.nowPlayingBottomScreen) {
-            viewModel.setNowPlayingBottomScreen(it)
+        val nowPlayingIdx = cursor++
+        SettingsFocusBox(focused = isFocused(nowPlayingIdx), modifier = Modifier.fillMaxWidth()) {
+            SettingSwitchRow("Now Playing Screen (bottom display in games)", s.nowPlayingBottomScreen) {
+                viewModel.setSettingsFocusIndex(nowPlayingIdx)
+                viewModel.setNowPlayingBottomScreen(it)
+            }
         }
-        SettingSwitchRow("UI Click Sounds (off by default)", s.uiClickSoundsEnabled) {
-            viewModel.setClickSoundsEnabled(it)
+        val clickSoundIdx = cursor++
+        SettingsFocusBox(focused = isFocused(clickSoundIdx), modifier = Modifier.fillMaxWidth()) {
+            SettingSwitchRow("UI Click Sounds (off by default)", s.uiClickSoundsEnabled) {
+                viewModel.setSettingsFocusIndex(clickSoundIdx)
+                viewModel.setClickSoundsEnabled(it)
+            }
         }
-        SettingSwitchRow("Haptic Feedback", s.hapticsEnabled) {
-            viewModel.setHapticsEnabled(it)
+        val hapticsIdx = cursor++
+        SettingsFocusBox(focused = isFocused(hapticsIdx), modifier = Modifier.fillMaxWidth()) {
+            SettingSwitchRow("Haptic Feedback", s.hapticsEnabled) {
+                viewModel.setSettingsFocusIndex(hapticsIdx)
+                viewModel.setHapticsEnabled(it)
+            }
         }
-        SettingSwitchRow("Background Music (custom local audio file)", s.bgmEnabled) {
-            viewModel.setBgmEnabled(it)
+        val bgmIdx = cursor++
+        SettingsFocusBox(focused = isFocused(bgmIdx), modifier = Modifier.fillMaxWidth()) {
+            SettingSwitchRow("Background Music (custom local audio file)", s.bgmEnabled) {
+                viewModel.setSettingsFocusIndex(bgmIdx)
+                viewModel.setBgmEnabled(it)
+            }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onPickWallpaper, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Wallpaper", fontSize = 11.sp, color = palette.textPrimary)
-            }
-            if (s.customWallpaperPath != null) {
-                OutlinedButton(onClick = { viewModel.setCustomWallpaperPath(null) }) {
-                    Text("Clear", fontSize = 11.sp, color = palette.danger)
+            val wallIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(wallIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(wallIdx)
+                        onPickWallpaper()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Image, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Wallpaper", fontSize = 11.sp, color = palette.textPrimary)
                 }
             }
-            OutlinedButton(onClick = onPickBgm, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Pick BGM", fontSize = 11.sp, color = palette.textPrimary)
+            if (s.customWallpaperPath != null) {
+                val clearIdx = cursor++
+                SettingsFocusBox(focused = isFocused(clearIdx), shape = RoundedCornerShape(20.dp)) {
+                    OutlinedButton(onClick = {
+                        viewModel.setSettingsFocusIndex(clearIdx)
+                        viewModel.setCustomWallpaperPath(null)
+                    }) {
+                        Text("Clear", fontSize = 11.sp, color = palette.danger)
+                    }
+                }
+            }
+            val pickBgmIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(pickBgmIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(pickBgmIdx)
+                        onPickBgm()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.MusicNote, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Pick BGM", fontSize = 11.sp, color = palette.textPrimary)
+                }
             }
         }
     }
 }
 
 @Composable
-private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
+private fun EmulatorsTab(
+    state: ThorUiState,
+    viewModel: ThorViewModel,
+    isBottomFocused: Boolean
+) {
     val palette = LocalLinuxPalette.current
     val context = LocalContext.current
     var showBindPicker by remember { mutableStateOf(false) }
     var bindTargetPlatformId by remember(state.selectedPlatformId) {
         mutableStateOf(state.selectedPlatformId)
     }
+    val listState = rememberLazyListState()
 
-    // Re-read merged platforms whenever customConfigVersion changes
+    // Re-read merged platforms whenever customConfigVersion or overrides change;
+    // always include platforms with custom-bound emulators so newly bound apps appear immediately below.
     val allPlatforms = remember(state.customConfigVersion) { PlatformRegistry.platforms }
-    val displayPlatforms = remember(state.visiblePlatforms, state.customConfigVersion) {
-        val visibleIds = state.visiblePlatforms.map { it.id }.toSet()
-        allPlatforms.filter { it.id in visibleIds }.ifEmpty { allPlatforms.take(12) }
+    val displayPlatforms = remember(
+        state.visiblePlatforms,
+        state.settings.platformEmulatorOverrides,
+        state.customConfigVersion
+    ) {
+        state.emulatorListPlatforms(allPlatforms)
     }
 
+    // Build flat action + LazyColumn item index mapping for full gamepad navigation
+    val actions = mutableListOf<() -> Unit>()
+    val lazyIndexByAction = mutableListOf<Int>()
+
+    // Header actions (LazyColumn item 0)
+    val bindBtnIdx = actions.size
+    actions += { showBindPicker = !showBindPicker }
+    lazyIndexByAction += 0
+
+    val reloadBtnIdx = actions.size
+    actions += { viewModel.reloadCustomEmulatorConfig() }
+    lazyIndexByAction += 0
+
+    val pickerPlatformStartIdx = actions.size
+    if (showBindPicker) {
+        allPlatforms.forEach { p ->
+            actions += { bindTargetPlatformId = p.id }
+            lazyIndexByAction += 0
+        }
+    }
+    val pickerAppStartIdx = actions.size
+    if (showBindPicker) {
+        state.installedApps.forEach { app ->
+            actions += {
+                viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
+                showBindPicker = false
+            }
+            lazyIndexByAction += 0
+        }
+    }
+
+    val emuStartIndexByPlatform = mutableMapOf<String, Int>()
+    displayPlatforms.forEachIndexed { platformIdx, spec ->
+        emuStartIndexByPlatform[spec.id] = actions.size
+        spec.emulators.forEach { emu ->
+            actions += { viewModel.setPlatformEmulator(spec.id, emu.id) }
+            lazyIndexByAction += (platformIdx + 1)
+        }
+    }
+
+    val latestActions by rememberUpdatedState(actions)
+    LaunchedEffect(actions.size) {
+        viewModel.updateSettingsItemCount(actions.size)
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.settingsActivateEvents.collect {
+            val idx = viewModel.uiState.value.settingsFocusIndex
+            latestActions.getOrNull(idx)?.invoke()
+        }
+    }
+    LaunchedEffect(state.settingsFocusIndex, lazyIndexByAction.size) {
+        val targetLazyIdx = lazyIndexByAction.getOrNull(state.settingsFocusIndex)
+        if (isBottomFocused && targetLazyIdx != null) {
+            listState.animateScrollToItem(targetLazyIdx)
+        }
+    }
+
+    // Automatically scroll to the newly bound platform in the list below
+    LaunchedEffect(state.lastBoundPlatformId, displayPlatforms) {
+        val boundId = state.lastBoundPlatformId ?: return@LaunchedEffect
+        val idx = displayPlatforms.indexOfFirst { it.id == boundId }
+        if (idx >= 0) {
+            listState.animateScrollToItem(idx + 1)
+            emuStartIndexByPlatform[boundId]?.let { viewModel.setSettingsFocusIndex(it) }
+            viewModel.clearLastBoundPlatform()
+        }
+    }
+
+    fun isFocused(idx: Int): Boolean = isBottomFocused && state.settingsFocusIndex == idx
+
     LazyColumn(
+        state = listState,
         verticalArrangement = Arrangement.spacedBy(8.dp),
         modifier = Modifier.fillMaxSize()
     ) {
@@ -765,37 +1068,55 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
-                        Button(
-                            onClick = { showBindPicker = !showBindPicker },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = if (showBindPicker) palette.surfaceElevated else palette.accent,
-                                contentColor = if (showBindPicker) palette.textPrimary else Color.Black
-                            ),
-                            modifier = Modifier.weight(1.2f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        SettingsFocusBox(
+                            focused = isFocused(bindBtnIdx),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.weight(1.2f)
                         ) {
-                            Icon(
-                                if (showBindPicker) Icons.Rounded.Clear else Icons.Rounded.Add,
-                                contentDescription = null,
-                                modifier = Modifier.size(15.dp)
-                            )
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                if (showBindPicker) "Close Picker" else "Bind Installed App",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1
-                            )
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(bindBtnIdx)
+                                    showBindPicker = !showBindPicker
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (showBindPicker) palette.surfaceElevated else palette.accent,
+                                    contentColor = if (showBindPicker) palette.textPrimary else Color.Black
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(
+                                    if (showBindPicker) Icons.Rounded.Clear else Icons.Rounded.Add,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(15.dp)
+                                )
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (showBindPicker) "Close Picker" else "Bind Installed App",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
-                        OutlinedButton(
-                            onClick = { viewModel.reloadCustomEmulatorConfig() },
-                            border = BorderStroke(1.dp, palette.border),
-                            modifier = Modifier.weight(0.9f),
-                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        SettingsFocusBox(
+                            focused = isFocused(reloadBtnIdx),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.weight(0.9f)
                         ) {
-                            Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Reload JSON", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(reloadBtnIdx)
+                                    viewModel.reloadCustomEmulatorConfig()
+                                },
+                                border = BorderStroke(1.dp, palette.border),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Reload JSON", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                            }
                         }
                     }
 
@@ -811,22 +1132,28 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            allPlatforms.forEach { p ->
+                            allPlatforms.forEachIndexed { pIdx, p ->
+                                val itemIdx = pickerPlatformStartIdx + pIdx
                                 val selected = p.id == bindTargetPlatformId
-                                Box(
-                                    modifier = Modifier
-                                        .clip(RoundedCornerShape(8.dp))
-                                        .background(if (selected) palette.accent else palette.surfaceElevated)
-                                        .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(8.dp))
-                                        .clickable { bindTargetPlatformId = p.id }
-                                        .padding(horizontal = 10.dp, vertical = 5.dp)
-                                ) {
-                                    Text(
-                                        text = p.shortName,
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (selected) Color.Black else palette.textPrimary,
-                                        fontWeight = FontWeight.Bold
-                                    )
+                                SettingsFocusBox(focused = isFocused(itemIdx), shape = RoundedCornerShape(8.dp)) {
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(RoundedCornerShape(8.dp))
+                                            .background(if (selected) palette.accent else palette.surfaceElevated)
+                                            .border(1.dp, if (selected) palette.accent else palette.border, RoundedCornerShape(8.dp))
+                                            .clickable {
+                                                viewModel.setSettingsFocusIndex(itemIdx)
+                                                bindTargetPlatformId = p.id
+                                            }
+                                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                                    ) {
+                                        Text(
+                                            text = p.shortName,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (selected) Color.Black else palette.textPrimary,
+                                            fontWeight = FontWeight.Bold
+                                        )
+                                    }
                                 }
                             }
                         }
@@ -843,50 +1170,58 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
                                 .verticalScroll(rememberScrollState()),
                             verticalArrangement = Arrangement.spacedBy(4.dp)
                         ) {
-                            state.installedApps.forEach { app ->
-                                Surface(
-                                    color = palette.surfaceElevated,
+                            state.installedApps.forEachIndexed { aIdx, app ->
+                                val itemIdx = pickerAppStartIdx + aIdx
+                                SettingsFocusBox(
+                                    focused = isFocused(itemIdx),
                                     shape = RoundedCornerShape(8.dp),
-                                    border = BorderStroke(1.dp, palette.border),
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .clickable {
-                                            viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
-                                            showBindPicker = false
-                                        }
+                                    modifier = Modifier.fillMaxWidth()
                                 ) {
-                                    Row(
-                                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                        verticalAlignment = Alignment.CenterVertically
+                                    Surface(
+                                        color = palette.surfaceElevated,
+                                        shape = RoundedCornerShape(8.dp),
+                                        border = BorderStroke(1.dp, palette.border),
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable {
+                                                viewModel.setSettingsFocusIndex(itemIdx)
+                                                viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
+                                                showBindPicker = false
+                                            }
                                     ) {
-                                        val icon = state.appIconMap[app.packageName]
-                                        if (icon != null) {
-                                            Image(
-                                                bitmap = icon.asImageBitmap(),
-                                                contentDescription = null,
-                                                modifier = Modifier
-                                                    .size(22.dp)
-                                                    .clip(RoundedCornerShape(5.dp))
-                                            )
-                                            Spacer(modifier = Modifier.width(8.dp))
+                                        Row(
+                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            val icon = state.appIconMap[app.packageName]
+                                            if (icon != null) {
+                                                Image(
+                                                    bitmap = icon.asImageBitmap(),
+                                                    contentDescription = null,
+                                                    modifier = Modifier
+                                                        .size(22.dp)
+                                                        .clip(RoundedCornerShape(5.dp))
+                                                )
+                                                Spacer(modifier = Modifier.width(8.dp))
+                                            }
+                                            Column(modifier = Modifier.weight(1f)) {
+                                                Text(
+                                                    text = app.label,
+                                                    style = MaterialTheme.typography.labelMedium,
+                                                    color = palette.textPrimary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                                Text(
+                                                    text = app.packageName,
+                                                    style = MaterialTheme.typography.labelSmall,
+                                                    color = palette.textSecondary,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
+                                            Text("Bind", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold)
                                         }
-                                        Column(modifier = Modifier.weight(1f)) {
-                                            Text(
-                                                text = app.label,
-                                                style = MaterialTheme.typography.labelMedium,
-                                                color = palette.textPrimary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                            Text(
-                                                text = app.packageName,
-                                                style = MaterialTheme.typography.labelSmall,
-                                                color = palette.textSecondary,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
-                                        }
-                                        Text("Bind", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold)
                                     }
                                 }
                             }
@@ -900,6 +1235,7 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
             val selectedId = state.settings.platformEmulatorOverrides[spec.id]
                 ?: spec.emulators.firstOrNull { EmulatorLauncher.findInstalledPackage(context, it) != null }?.id
                 ?: spec.emulators.firstOrNull()?.id
+            val baseIdx = emuStartIndexByPlatform[spec.id] ?: -1
 
             Surface(
                 color = palette.surface,
@@ -918,16 +1254,24 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
                             Text(hint, style = MaterialTheme.typography.labelSmall, color = palette.warning)
                         }
                     }
-                    spec.emulators.forEach { emu ->
+                    spec.emulators.forEachIndexed { emuOffset, emu ->
+                        val itemIdx = baseIdx + emuOffset
                         val installed = EmulatorLauncher.findInstalledPackage(context, emu) != null
                         val active = emu.id == selectedId
+                        val focused = isFocused(itemIdx)
                         Surface(
                             color = if (active) palette.accent.copy(alpha = 0.2f) else palette.surfaceElevated,
                             shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, if (active) palette.accent else palette.border),
+                            border = BorderStroke(
+                                width = if (focused) 2.dp else 1.dp,
+                                color = if (focused || active) palette.accent else palette.border
+                            ),
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .clickable { viewModel.setPlatformEmulator(spec.id, emu.id) }
+                                .clickable {
+                                    if (itemIdx >= 0) viewModel.setSettingsFocusIndex(itemIdx)
+                                    viewModel.setPlatformEmulator(spec.id, emu.id)
+                                }
                         ) {
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
@@ -980,6 +1324,7 @@ private fun EmulatorsTab(state: ThorUiState, viewModel: ThorViewModel) {
 private fun LibraryTab(
     state: ThorUiState,
     viewModel: ThorViewModel,
+    isBottomFocused: Boolean,
     onPickRomFolder: () -> Unit,
     onOpenHomeSettings: () -> Unit
 ) {
@@ -987,6 +1332,46 @@ private fun LibraryTab(
     val sync = state.artworkSync
     val upd = state.appUpdate
     val activePlatform = state.activePlatform
+
+    // Build flat action list matching visual order for stick/D-pad + A navigation
+    val actions = mutableListOf<() -> Unit>()
+    actions.add(
+        if (upd.updateAvailable && !upd.isDownloading) {
+            { viewModel.downloadAndInstallUpdate() }
+        } else {
+            { if (!upd.isChecking && !upd.isDownloading) viewModel.checkForUpdates() }
+        }
+    )
+    actions += { viewModel.openGitHubReleases() }
+    if (sync.isSyncing) {
+        actions += { viewModel.cancelBoxartDownload() }
+    } else {
+        actions += { viewModel.startDownloadAllBoxart() }
+        if (activePlatform != null) {
+            actions += { viewModel.startDownloadAllBoxart(onlyPlatformId = activePlatform.id) }
+        }
+    }
+    actions += { viewModel.rescanLibrary() }
+    actions += { onPickRomFolder() }
+    actions += { onOpenHomeSettings() }
+    actions += { viewModel.clearBoxartCache() }
+    if (state.settings.hiddenGameIds.isNotEmpty()) {
+        actions += { viewModel.unhideAllGames() }
+    }
+
+    val latestActions by rememberUpdatedState(actions)
+    LaunchedEffect(actions.size) {
+        viewModel.updateSettingsItemCount(actions.size)
+    }
+    LaunchedEffect(viewModel) {
+        viewModel.settingsActivateEvents.collect {
+            val idx = viewModel.uiState.value.settingsFocusIndex
+            latestActions.getOrNull(idx)?.invoke()
+        }
+    }
+
+    fun isFocused(idx: Int): Boolean = isBottomFocused && state.settingsFocusIndex == idx
+    var cursor = 0
 
     Column(
         modifier = Modifier
@@ -1048,55 +1433,78 @@ private fun LibraryTab(
                     modifier = Modifier.fillMaxWidth(),
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
-                    if (upd.updateAvailable && !upd.isDownloading) {
-                        Button(
-                            onClick = { viewModel.downloadAndInstallUpdate() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.success,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier.weight(1.3f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                if (upd.downloadedApkPath != null) "Install ${upd.latestRelease?.tagName ?: "Update"}"
-                                else "Download & Install",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1
-                            )
-                        }
-                    } else {
-                        Button(
-                            onClick = { viewModel.checkForUpdates() },
-                            enabled = !upd.isChecking && !upd.isDownloading,
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accent,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier.weight(1.3f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
-                        ) {
-                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text(
-                                if (upd.isChecking) "Checking..." else "Check for Updates",
-                                fontWeight = FontWeight.Bold,
-                                fontSize = 11.sp,
-                                maxLines = 1
-                            )
+                    val updActionIdx = cursor++
+                    SettingsFocusBox(
+                        focused = isFocused(updActionIdx),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.weight(1.3f)
+                    ) {
+                        if (upd.updateAvailable && !upd.isDownloading) {
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(updActionIdx)
+                                    viewModel.downloadAndInstallUpdate()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.success,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (upd.downloadedApkPath != null) "Install ${upd.latestRelease?.tagName ?: "Update"}"
+                                    else "Download & Install",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
+                        } else {
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(updActionIdx)
+                                    viewModel.checkForUpdates()
+                                },
+                                enabled = !upd.isChecking && !upd.isDownloading,
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (upd.isChecking) "Checking..." else "Check for Updates",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
-                    OutlinedButton(
-                        onClick = { viewModel.openGitHubReleases() },
-                        border = BorderStroke(1.dp, palette.border),
-                        modifier = Modifier.weight(0.85f),
-                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    val ghIdx = cursor++
+                    SettingsFocusBox(
+                        focused = isFocused(ghIdx),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier.weight(0.85f)
                     ) {
-                        Text("GitHub", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.setSettingsFocusIndex(ghIdx)
+                                viewModel.openGitHubReleases()
+                            },
+                            border = BorderStroke(1.dp, palette.border),
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                        ) {
+                            Text("GitHub", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                        }
                     }
                 }
             }
@@ -1160,45 +1568,75 @@ private fun LibraryTab(
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     if (sync.isSyncing) {
-                        Button(
-                            onClick = { viewModel.cancelBoxartDownload() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.danger,
-                                contentColor = Color.White
-                            ),
+                        val stopIdx = cursor++
+                        SettingsFocusBox(
+                            focused = isFocused(stopIdx),
+                            shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.weight(1f)
                         ) {
-                            Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Stop Download", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(stopIdx)
+                                    viewModel.cancelBoxartDownload()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.danger,
+                                    contentColor = Color.White
+                                ),
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Icon(Icons.Rounded.Stop, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Stop Download", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                            }
                         }
                     } else {
-                        Button(
-                            onClick = { viewModel.startDownloadAllBoxart() },
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = palette.accent,
-                                contentColor = Color.Black
-                            ),
-                            modifier = Modifier.weight(1.3f),
-                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        val dlAllIdx = cursor++
+                        SettingsFocusBox(
+                            focused = isFocused(dlAllIdx),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.weight(1.3f)
                         ) {
-                            Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Download All Boxart", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(dlAllIdx)
+                                    viewModel.startDownloadAllBoxart()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(16.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Download All Boxart", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            }
                         }
                         if (activePlatform != null) {
-                            OutlinedButton(
-                                onClick = { viewModel.startDownloadAllBoxart(onlyPlatformId = activePlatform.id) },
-                                border = BorderStroke(1.dp, palette.border),
-                                modifier = Modifier.weight(0.9f),
-                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            val dlOnlyIdx = cursor++
+                            SettingsFocusBox(
+                                focused = isFocused(dlOnlyIdx),
+                                shape = RoundedCornerShape(20.dp),
+                                modifier = Modifier.weight(0.9f)
                             ) {
-                                Text(
-                                    "Only ${activePlatform.shortName}",
-                                    fontSize = 11.sp,
-                                    color = palette.textPrimary,
-                                    maxLines = 1
-                                )
+                                OutlinedButton(
+                                    onClick = {
+                                        viewModel.setSettingsFocusIndex(dlOnlyIdx)
+                                        viewModel.startDownloadAllBoxart(onlyPlatformId = activePlatform.id)
+                                    },
+                                    border = BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.fillMaxWidth(),
+                                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        "Only ${activePlatform.shortName}",
+                                        fontSize = 11.sp,
+                                        color = palette.textPrimary,
+                                        maxLines = 1
+                                    )
+                                }
                             }
                         }
                     }
@@ -1240,45 +1678,104 @@ private fun LibraryTab(
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            Button(
-                onClick = { viewModel.rescanLibrary() },
-                colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
+            val rescanIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(rescanIdx),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.weight(1f)
             ) {
-                Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Rescan ROMs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                Button(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(rescanIdx)
+                        viewModel.rescanLibrary()
+                    },
+                    colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Rescan ROMs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                }
             }
-            OutlinedButton(onClick = onPickRomFolder, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Add Folder", fontSize = 12.sp, color = palette.textPrimary)
+            val addFolderIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(addFolderIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(addFolderIdx)
+                        onPickRomFolder()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Add Folder", fontSize = 12.sp, color = palette.textPrimary)
+                }
             }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedButton(onClick = onOpenHomeSettings, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Default Home App", fontSize = 11.sp, color = palette.textPrimary)
+            val homeIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(homeIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(homeIdx)
+                        onOpenHomeSettings()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Home, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Default Home App", fontSize = 11.sp, color = palette.textPrimary)
+                }
             }
-            OutlinedButton(onClick = { viewModel.clearBoxartCache() }, modifier = Modifier.weight(1f)) {
-                Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.warning)
-                Spacer(modifier = Modifier.width(4.dp))
-                Text("Clear Boxart", fontSize = 11.sp, color = palette.textPrimary)
+            val clearBoxartIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(clearBoxartIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(clearBoxartIdx)
+                        viewModel.clearBoxartCache()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.DeleteSweep, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.warning)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Clear Boxart", fontSize = 11.sp, color = palette.textPrimary)
+                }
             }
         }
 
         if (state.settings.hiddenGameIds.isNotEmpty()) {
-            OutlinedButton(
-                onClick = { viewModel.unhideAllGames() },
+            val restoreIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(restoreIdx),
+                shape = RoundedCornerShape(20.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
-                Text(
-                    "Restore ${state.settings.hiddenGameIds.size} hidden games",
-                    fontSize = 12.sp,
-                    color = palette.textPrimary
-                )
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(restoreIdx)
+                        viewModel.unhideAllGames()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        "Restore ${state.settings.hiddenGameIds.size} hidden games",
+                        fontSize = 12.sp,
+                        color = palette.textPrimary
+                    )
+                }
             }
         }
     }

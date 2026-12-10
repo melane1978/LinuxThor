@@ -40,8 +40,11 @@ import kotlinx.coroutines.async
 import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asSharedFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.isActive
@@ -64,7 +67,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.1",
+    val currentVersion: String = "1.2.2",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -82,9 +85,22 @@ data class ActiveGameSession(
     val startedAtMs: Long = System.currentTimeMillis()
 )
 
+/**
+ * Which physical display currently owns gamepad/stick input in dual-screen mode.
+ * Touching either screen automatically transfers gamepad focus to that screen.
+ */
+enum class ControlScreen {
+    TOP,
+    BOTTOM
+}
+
 data class ThorUiState(
     val settings: UserSettings = UserSettings(),
     val activePod: BottomPod = BottomPod.HOME,
+    val activeControlScreen: ControlScreen = ControlScreen.TOP,
+    val settingsSubTab: Int = 0,
+    val settingsFocusIndex: Int = 0,
+    val lastBoundPlatformId: String? = null,
     val selectedPlatformId: String = "n3ds",
     val gamesByPlatform: Map<String, List<GameItem>> = emptyMap(),
     val selectedGameIndex: Int = 0,
@@ -176,6 +192,23 @@ data class ThorUiState(
     val selectedGame: GameItem?
         get() = currentGames.getOrNull(selectedGameIndex.coerceIn(0, (currentGames.size - 1).coerceAtLeast(0)))
 
+    /**
+     * Platforms shown in the Emulators settings tab: always includes any platform with a
+     * custom-bound emulator or explicit emulator override first so newly bound emulators
+     * appear immediately in the list below even before ROMs exist for that console.
+     */
+    fun emulatorListPlatforms(allPlatforms: List<PlatformSpec> = PlatformRegistry.platforms): List<PlatformSpec> {
+        val visibleIds = visiblePlatforms.map { it.id }.toSet()
+        val overrideIds = settings.platformEmulatorOverrides.keys
+        val customPlatforms = allPlatforms.filter { spec ->
+            spec.emulators.any { it.isCustom } || spec.id in overrideIds
+        }
+        val customIds = customPlatforms.map { it.id }.toSet()
+        val regularVisible = allPlatforms.filter { it.id in visibleIds && it.id !in customIds }
+        val combined = customPlatforms + regularVisible
+        return combined.ifEmpty { allPlatforms.take(12) }
+    }
+
     val activePlatform: PlatformSpec?
         get() = PlatformRegistry.findById(selectedPlatformId)
 }
@@ -200,6 +233,12 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         )
     )
     val uiState: StateFlow<ThorUiState> = _uiState.asStateFlow()
+
+    private val _settingsActivateEvents = MutableSharedFlow<Unit>(extraBufferCapacity = 4)
+    val settingsActivateEvents: SharedFlow<Unit> = _settingsActivateEvents.asSharedFlow()
+
+    @Volatile
+    private var settingsItemCount: Int = 0
 
     init {
         refreshAll()
@@ -253,7 +292,70 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun setSecondaryDisplayConnected(connected: Boolean) {
-        _uiState.update { it.copy(secondaryDisplayConnected = connected) }
+        _uiState.update {
+            it.copy(
+                secondaryDisplayConnected = connected,
+                activeControlScreen = if (!connected || it.settings.singleScreenMode) ControlScreen.TOP else it.activeControlScreen
+            )
+        }
+    }
+
+    fun setControlScreen(screen: ControlScreen) {
+        val state = _uiState.value
+        val resolved = if (!state.secondaryDisplayConnected || state.settings.singleScreenMode) {
+            ControlScreen.TOP
+        } else {
+            screen
+        }
+        if (state.activeControlScreen != resolved) {
+            _uiState.update { it.copy(activeControlScreen = resolved) }
+        }
+    }
+
+    fun setSettingsSubTab(tabIndex: Int) {
+        val clamped = tabIndex.coerceIn(0, 2)
+        if (_uiState.value.settingsSubTab != clamped) {
+            triggerNavFeedback()
+        }
+        _uiState.update { it.copy(settingsSubTab = clamped, settingsFocusIndex = 0) }
+    }
+
+    fun cycleSettingsSubTab(delta: Int) {
+        val next = (_uiState.value.settingsSubTab + delta + 3) % 3
+        setSettingsSubTab(next)
+    }
+
+    fun updateSettingsItemCount(count: Int) {
+        val safeCount = count.coerceAtLeast(0)
+        settingsItemCount = safeCount
+        if (safeCount > 0 && _uiState.value.settingsFocusIndex >= safeCount) {
+            _uiState.update { it.copy(settingsFocusIndex = safeCount - 1) }
+        }
+    }
+
+    fun setSettingsFocusIndex(index: Int) {
+        if (index >= 0) {
+            _uiState.update { it.copy(settingsFocusIndex = index) }
+        }
+    }
+
+    fun moveSettingsFocus(delta: Int) {
+        val count = settingsItemCount
+        if (count <= 0) return
+        val next = (_uiState.value.settingsFocusIndex + delta).coerceIn(0, count - 1)
+        if (next != _uiState.value.settingsFocusIndex) triggerNavFeedback()
+        _uiState.update { it.copy(settingsFocusIndex = next) }
+    }
+
+    fun activateSelectedSetting() {
+        triggerConfirmFeedback()
+        _settingsActivateEvents.tryEmit(Unit)
+    }
+
+    fun clearLastBoundPlatform() {
+        if (_uiState.value.lastBoundPlatformId != null) {
+            _uiState.update { it.copy(lastBoundPlatformId = null) }
+        }
     }
 
     fun refreshAll() {
@@ -269,9 +371,9 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             MameNameCatalog.ensureLoaded(appContext)
             val currentSettings = _uiState.value.settings
             val roots = currentSettings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
-            val customCfg = CustomConfigRepository.load(roots)
+            val customCfg = CustomConfigRepository.load(roots, fallbackDir = appContext.filesDir)
             PlatformRegistry.applyCustomConfig(customCfg)
-            val cfgPath = CustomConfigRepository.resolveConfigFile(roots).absolutePath
+            val cfgPath = CustomConfigRepository.resolveConfigFile(roots, fallbackDir = appContext.filesDir).absolutePath
             val scanned = RomScanner.scan(roots, currentSettings.hiddenGameIds)
 
             // Pick a platform that actually has games if the current one is empty
@@ -653,8 +755,26 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             it.copy(
                 activePod = pod,
                 selectedGameIndex = 0,
+                settingsFocusIndex = 0,
                 gameMenuTarget = null
             )
+        }
+    }
+
+    fun cyclePod(delta: Int) {
+        val pods = BottomPod.entries
+        val curIdx = pods.indexOf(_uiState.value.activePod).coerceAtLeast(0)
+        val nextIdx = (curIdx + delta + pods.size) % pods.size
+        selectPod(pods[nextIdx])
+    }
+
+    fun movePlatformGridSelection(delta: Int) {
+        val list = _uiState.value.visiblePlatforms
+        if (list.isEmpty()) return
+        val curIdx = list.indexOfFirst { it.id == _uiState.value.selectedPlatformId }.coerceAtLeast(0)
+        val nextIdx = (curIdx + delta).coerceIn(0, list.lastIndex)
+        if (nextIdx != curIdx) {
+            selectPlatform(list[nextIdx].id)
         }
     }
 
@@ -695,10 +815,37 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun moveSelection(delta: Int) {
         val state = _uiState.value
+        val bottomActive = state.activeControlScreen == ControlScreen.BOTTOM &&
+            state.secondaryDisplayConnected &&
+            !state.settings.singleScreenMode
+
+        if (bottomActive) {
+            when (state.activePod) {
+                BottomPod.HOME -> {
+                    val apps = state.orderedDesktopApps
+                    if (apps.isEmpty()) return
+                    val next = (state.selectedAppIndex + delta).coerceIn(0, apps.lastIndex)
+                    if (next != state.selectedAppIndex) triggerNavFeedback()
+                    _uiState.update { it.copy(selectedAppIndex = next) }
+                }
+                BottomPod.CONSOLES -> movePlatformGridSelection(delta)
+                BottomPod.SETTINGS -> moveSettingsFocus(delta)
+                BottomPod.FAVORITES, BottomPod.RECENT, BottomPod.SEARCH -> {
+                    val games = state.currentGames
+                    if (games.isEmpty()) return
+                    val next = (state.selectedGameIndex + delta).coerceIn(0, games.lastIndex)
+                    selectGameIndex(next)
+                }
+            }
+            return
+        }
+
+        // Top screen owns gamepad control
         if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
-            val apps = state.orderedDesktopApps
-            if (apps.isEmpty()) return
-            val next = (state.selectedAppIndex + delta).coerceIn(0, apps.lastIndex)
+            val topApps = state.topDesktopApps
+            if (topApps.isEmpty()) return
+            val cur = state.selectedAppIndex.coerceIn(0, topApps.lastIndex)
+            val next = (cur + delta).coerceIn(0, topApps.lastIndex)
             if (next != state.selectedAppIndex) triggerNavFeedback()
             _uiState.update { it.copy(selectedAppIndex = next) }
         } else {
@@ -707,6 +854,11 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             val next = (state.selectedGameIndex + delta).coerceIn(0, games.lastIndex)
             selectGameIndex(next)
         }
+    }
+
+    fun togglePinSelectedDesktopApp() {
+        val app = _uiState.value.selectedDesktopApp ?: return
+        togglePinnedApp(app.packageName)
     }
 
     fun updateSearchQuery(query: String) {
@@ -739,8 +891,33 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun launchSelected() {
         val state = _uiState.value
+        val bottomActive = state.activeControlScreen == ControlScreen.BOTTOM &&
+            state.secondaryDisplayConnected &&
+            !state.settings.singleScreenMode
+
+        if (bottomActive) {
+            when (state.activePod) {
+                BottomPod.HOME -> {
+                    val app = state.selectedDesktopApp ?: return
+                    launchAndroidApp(app.packageName, app.label)
+                }
+                BottomPod.CONSOLES -> {
+                    // Selecting a console on the bottom screen hands focus to the top game browser
+                    triggerConfirmFeedback()
+                    setControlScreen(ControlScreen.TOP)
+                }
+                BottomPod.SETTINGS -> activateSelectedSetting()
+                BottomPod.FAVORITES, BottomPod.RECENT, BottomPod.SEARCH -> {
+                    val game = state.selectedGame ?: return
+                    launchGame(game)
+                }
+            }
+            return
+        }
+
         if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
-            val app = state.selectedDesktopApp ?: return
+            val topApps = state.topDesktopApps
+            val app = topApps.getOrNull(state.selectedAppIndex.coerceIn(0, (topApps.size - 1).coerceAtLeast(0))) ?: return
             launchAndroidApp(app.packageName, app.label)
         } else {
             val game = state.selectedGame ?: return
@@ -855,15 +1032,20 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 packageName = app.packageName,
                 romExtraKey = romExtraKey?.trim()?.takeIf { it.isNotEmpty() }
             )
-            val updated = CustomConfigRepository.addOrUpdateEmulator(roots, entry)
+            val updated = CustomConfigRepository.addOrUpdateEmulator(
+                romRoots = roots,
+                entry = entry,
+                fallbackDir = appContext.filesDir
+            )
             PlatformRegistry.applyCustomConfig(updated)
             updateSettings { s ->
                 s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to safeId))
             }
             _uiState.update {
                 it.copy(
-                    customConfigPath = CustomConfigRepository.resolveConfigFile(roots).absolutePath,
-                    customConfigVersion = it.customConfigVersion + 1
+                    customConfigPath = CustomConfigRepository.resolveConfigFile(roots, fallbackDir = appContext.filesDir).absolutePath,
+                    customConfigVersion = it.customConfigVersion + 1,
+                    lastBoundPlatformId = platformId
                 )
             }
             postStatus("Bound ${app.label} to ${platformId.uppercase()}")
@@ -874,7 +1056,12 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         triggerConfirmFeedback()
         viewModelScope.launch(Dispatchers.IO) {
             val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
-            val updated = CustomConfigRepository.removeEmulator(roots, platformId, emulatorId)
+            val updated = CustomConfigRepository.removeEmulator(
+                romRoots = roots,
+                platformId = platformId,
+                emulatorId = emulatorId,
+                fallbackDir = appContext.filesDir
+            )
             PlatformRegistry.applyCustomConfig(updated)
             updateSettings { s ->
                 val overrides = if (s.platformEmulatorOverrides[platformId] == emulatorId) {
@@ -898,8 +1085,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         triggerConfirmFeedback()
         viewModelScope.launch(Dispatchers.IO) {
             val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
-            val file = CustomConfigRepository.ensureTemplateFile(roots)
-            val cfg = CustomConfigRepository.load(roots)
+            val file = CustomConfigRepository.ensureTemplateFile(roots, fallbackDir = appContext.filesDir)
+            val cfg = CustomConfigRepository.load(roots, fallbackDir = appContext.filesDir)
             PlatformRegistry.applyCustomConfig(cfg)
             rescanLibrary()
             val emuCount = cfg.customEmulators.size
