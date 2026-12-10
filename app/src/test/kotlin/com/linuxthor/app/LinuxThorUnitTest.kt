@@ -1,0 +1,200 @@
+package com.linuxthor.app
+
+import com.linuxthor.app.data.ArtworkRepository
+import com.linuxthor.app.data.PlatformRegistry
+import com.linuxthor.app.data.RomScanner
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import kotlin.io.path.createTempDirectory
+
+class LinuxThorUnitTest {
+
+    @Test
+    fun cleanTitle_stripsRegionsAndBrackets() {
+        assertEquals(
+            "Super Mario 64",
+            RomScanner.cleanTitle("Super Mario 64 (USA) [!].z64")
+        )
+        assertEquals(
+            "Minecraft - New Nintendo 3DS Edition",
+            RomScanner.cleanTitle("Minecraft - New Nintendo 3DS Edition (USA) (En,Ja,Fr,De).3ds")
+        )
+    }
+
+    @Test
+    fun platformRegistry_matchesCoreFoldersIncludingNd3dsAlias() {
+        assertEquals("n3ds", PlatformRegistry.findByFolderName("n3ds")?.id)
+        assertEquals("n3ds", PlatformRegistry.findByFolderName("nd3ds")?.id)
+        assertEquals("nds", PlatformRegistry.findByFolderName("nds")?.id)
+        assertEquals("gc", PlatformRegistry.findByFolderName("gc")?.id)
+        assertEquals("ps2", PlatformRegistry.findByFolderName("ps2")?.id)
+        assertEquals("psp", PlatformRegistry.findByFolderName("psp")?.id)
+        assertEquals("megadrive", PlatformRegistry.findByFolderName("megadrive")?.id)
+        assertTrue(PlatformRegistry.findById("n3ds")?.isDualScreen == true)
+        assertTrue(PlatformRegistry.findById("nds")?.isDualScreen == true)
+    }
+
+    @Test
+    fun romScanner_scansValidExtensionsAndRespectsHiddenIds() {
+        val tempRoot = createTempDirectory("linuxthor_roms_test").toFile()
+        try {
+            val nd3dsDir = File(tempRoot, "nd3ds").apply { mkdirs() }
+            val rom = File(nd3dsDir, "Minecraft (USA).3ds").apply { writeText("dummy") }
+            File(nd3dsDir, "readme.txt").apply { writeText("ignore me") }
+
+            val result = RomScanner.scan(listOf(tempRoot.absolutePath))
+            val n3dsGames = result["n3ds"]
+            assertNotNull(n3dsGames)
+            assertEquals(1, n3dsGames!!.size)
+            assertEquals("Minecraft", n3dsGames[0].cleanTitle)
+
+            // Hidden filter should omit the game
+            val hiddenResult = RomScanner.scan(
+                listOf(tempRoot.absolutePath),
+                hiddenIds = setOf("n3ds::${rom.absolutePath}")
+            )
+            assertTrue(hiddenResult["n3ds"].isNullOrEmpty())
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun artworkRepository_buildsEncodedLibretroUrls() {
+        val urls = ArtworkRepository.buildCandidateUrls(
+            libretroSystemName = "Nintendo - Nintendo 64",
+            fileName = "Super Mario 64 (USA) [!].z64",
+            cleanTitle = "Super Mario 64"
+        )
+        assertTrue(urls.any { it.endsWith("/Nintendo_-_Nintendo_64/master/Named_Boxarts/Super%20Mario%2064%20(USA).png") })
+    }
+
+    @Test
+    fun artworkRepository_indexMatchesNormalizedTitlesAcrossRegions() {
+        val index = ArtworkRepository.buildIndex(
+            repoName = "Nintendo_-_GameCube",
+            relativePaths = listOf(
+                "Named_Boxarts/Legend of Zelda, The - The Wind Waker (USA).png",
+                "Named_Boxarts/Legend of Zelda, The - The Wind Waker (Europe) (En,Fr,De,Es,It).png",
+                "Named_Boxarts/Tekken 5 (USA).png"
+            )
+        )
+        val zeldaMatch = index.findBestMatchPath(
+            fileName = "The Legend of Zelda - The Wind Waker (Europe) (En,Fr,De,Es,It).rvz",
+            cleanTitle = "The Legend of Zelda - The Wind Waker"
+        )
+        assertEquals("Named_Boxarts/Legend of Zelda, The - The Wind Waker (USA).png", zeldaMatch)
+
+        val tekkenMatch = index.findBestMatchPath(
+            fileName = "Tekken 5 (Europe, Australia).chd",
+            cleanTitle = "Tekken 5"
+        )
+        assertEquals("Named_Boxarts/Tekken 5 (USA).png", tekkenMatch)
+    }
+
+    @Test
+    fun mameNameCatalog_resolvesShortNameAndMatchesArtworkIndex() {
+        com.linuxthor.app.data.MameNameCatalog.setForTesting(
+            mapOf("airbustr" to "Air Buster: Trouble Specialty Raid Unit (World)")
+        )
+        assertEquals(
+            "Air Buster: Trouble Specialty Raid Unit",
+            com.linuxthor.app.data.MameNameCatalog.resolveCleanTitle("airbustr.zip")
+        )
+        val mameIndex = ArtworkRepository.buildIndex(
+            repoName = "MAME",
+            relativePaths = listOf(
+                "Named_Snaps/Air Buster_ Trouble Specialty Raid Unit (World).png"
+            )
+        )
+        val matched = mameIndex.findBestMatchPath(
+            fileName = "airbustr.zip",
+            cleanTitle = "Air Buster: Trouble Specialty Raid Unit",
+            overrideFullName = com.linuxthor.app.data.MameNameCatalog.resolveFullName("airbustr.zip")
+        )
+        assertEquals("Named_Snaps/Air Buster_ Trouble Specialty Raid Unit (World).png", matched)
+    }
+
+    @Test
+    fun artworkRepository_matchesArticlesAmpersandsAndWordOrder() {
+        val index = ArtworkRepository.buildIndex(
+            repoName = "Nintendo_-_Nintendo_64",
+            relativePaths = listOf(
+                "Named_Boxarts/Bug's Life, A (USA).png",
+                "Named_Boxarts/Game _ Watch Gallery 2 (USA).png",
+                "Named_Boxarts/GoldenEye 007 (USA).png",
+                "Named_Boxarts/Batman Returns (USA) (Sample).png",
+                "Named_Boxarts/Batman Returns (USA).png"
+            )
+        )
+        assertEquals(
+            "Named_Boxarts/Bug's Life, A (USA).png",
+            index.findBestMatchPath("A Bug's Life (U) [!].z64", "A Bug's Life")
+        )
+        assertEquals(
+            "Named_Boxarts/Game _ Watch Gallery 2 (USA).png",
+            index.findBestMatchPath("Game & Watch Gallery 2.zip", "Game & Watch Gallery 2")
+        )
+        assertEquals(
+            "Named_Boxarts/GoldenEye 007 (USA).png",
+            index.findBestMatchPath("007 - GoldenEye.v64", "007 - GoldenEye")
+        )
+        assertEquals(
+            "Named_Boxarts/Batman Returns (USA).png",
+            index.findBestMatchPath("Batman Returns.zip", "Batman Returns")
+        )
+    }
+
+    @Test
+    fun customConfig_mergesFutureEmulatorsAndPlatforms() {
+        val rawJson = """
+            {
+              "customEmulators": [
+                {
+                  "platformId": "ps3",
+                  "id": "custom_rpcsx_next",
+                  "displayName": "RPCSX Next (Custom)",
+                  "packageName": "net.rpcsx.next",
+                  "romExtraKey": "bootPath"
+                }
+              ],
+              "customPlatforms": [
+                {
+                  "id": "vita",
+                  "shortName": "VITA",
+                  "fullName": "PlayStation Vita",
+                  "folderAliases": ["vita", "psvita"],
+                  "extensions": ["vpk", "zip"],
+                  "emulators": [
+                    {
+                      "platformId": "vita",
+                      "id": "vita3k",
+                      "displayName": "Vita3K",
+                      "packageName": "org.vita3k.emulator"
+                    }
+                  ]
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val cfg = com.linuxthor.app.data.CustomConfigRepository.parseJson(rawJson)
+        PlatformRegistry.applyCustomConfig(cfg)
+        try {
+            val ps3 = PlatformRegistry.findById("ps3")
+            assertNotNull(ps3)
+            assertTrue(ps3!!.emulators.any { it.id == "custom_rpcsx_next" && it.isCustom })
+
+            val vita = PlatformRegistry.findByFolderName("psvita")
+            assertNotNull(vita)
+            assertEquals("VITA", vita!!.shortName)
+            assertEquals("org.vita3k.emulator", vita.emulators.first().packageNames.first())
+        } finally {
+            // Reset registry to clean built-in defaults for other tests
+            PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+        }
+    }
+}

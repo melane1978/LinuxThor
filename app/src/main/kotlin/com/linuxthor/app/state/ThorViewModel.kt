@@ -1,0 +1,803 @@
+package com.linuxthor.app.state
+
+import android.app.Application
+import android.graphics.Bitmap
+import android.os.Environment
+import androidx.lifecycle.AndroidViewModel
+import androidx.lifecycle.viewModelScope
+import com.linuxthor.app.data.ArtworkRepository
+import com.linuxthor.app.data.ArtworkSyncOutcome
+import com.linuxthor.app.data.BottomPod
+import com.linuxthor.app.data.CustomConfigRepository
+import com.linuxthor.app.data.CustomEmulatorConfig
+import com.linuxthor.app.data.EmulatorOption
+import com.linuxthor.app.data.GameItem
+import com.linuxthor.app.data.GameLayoutMode
+import com.linuxthor.app.data.InstalledAppInfo
+import com.linuxthor.app.data.LinuxThemePreset
+import com.linuxthor.app.data.MameNameCatalog
+import com.linuxthor.app.data.PlatformRegistry
+import com.linuxthor.app.data.PlatformSpec
+import com.linuxthor.app.data.RomScanner
+import com.linuxthor.app.data.SettingsStore
+import com.linuxthor.app.data.SurfaceStyle
+import com.linuxthor.app.data.UserSettings
+import com.linuxthor.app.launcher.AppLauncher
+import com.linuxthor.app.launcher.EmulatorLauncher
+import com.linuxthor.app.launcher.FeedbackController
+import com.linuxthor.app.launcher.LaunchResult
+import com.linuxthor.app.launcher.SystemInfoProvider
+import com.linuxthor.app.launcher.SystemTelemetry
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import java.util.concurrent.atomic.AtomicInteger
+
+data class ArtworkSyncState(
+    val isSyncing: Boolean = false,
+    val processed: Int = 0,
+    val total: Int = 0,
+    val downloaded: Int = 0,
+    val alreadyCached: Int = 0,
+    val notFound: Int = 0,
+    val currentPlatformLabel: String = ""
+) {
+    val foundTotal: Int get() = downloaded + alreadyCached
+    val progressFraction: Float get() = if (total > 0) (processed.toFloat() / total).coerceIn(0f, 1f) else 0f
+}
+
+data class ThorUiState(
+    val settings: UserSettings = UserSettings(),
+    val activePod: BottomPod = BottomPod.HOME,
+    val selectedPlatformId: String = "n3ds",
+    val gamesByPlatform: Map<String, List<GameItem>> = emptyMap(),
+    val selectedGameIndex: Int = 0,
+    val selectedAppIndex: Int = 0,
+    val searchQuery: String = "",
+    val installedApps: List<InstalledAppInfo> = emptyList(),
+    val appIconMap: Map<String, Bitmap> = emptyMap(),
+    val artworkMap: Map<String, Bitmap> = emptyMap(),
+    val telemetry: SystemTelemetry = SystemTelemetry(),
+    val isScanning: Boolean = false,
+    val hasStoragePermission: Boolean = true,
+    val secondaryDisplayConnected: Boolean = false,
+    val statusMessage: String? = null,
+    val gameMenuTarget: GameItem? = null,
+    val artworkSync: ArtworkSyncState = ArtworkSyncState(),
+    val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
+    val customConfigVersion: Int = 0
+) {
+    /**
+     * Platforms that contain games first, followed by remaining core platforms so the user always sees their library.
+     */
+    val visiblePlatforms: List<PlatformSpec>
+        get() {
+            val withGames = PlatformRegistry.platforms.filter { (gamesByPlatform[it.id]?.size ?: 0) > 0 }
+            return if (withGames.isNotEmpty()) withGames else PlatformRegistry.platforms.take(12)
+        }
+
+    val topDesktopApps: List<InstalledAppInfo>
+        get() {
+            val byPkg = installedApps.associateBy { it.packageName }
+            val pinned = settings.pinnedAppPackages.mapNotNull { byPkg[it] }
+            return (pinned + installedApps.filter { it.packageName !in settings.pinnedAppPackages })
+                .take(5)
+        }
+
+    val allGames: List<GameItem>
+        get() = gamesByPlatform.values.flatten()
+
+    val currentGames: List<GameItem>
+        get() = when (activePod) {
+            BottomPod.CONSOLES -> gamesByPlatform[selectedPlatformId].orEmpty()
+            BottomPod.FAVORITES -> allGames
+                .filter { it.id in settings.favoriteGameIds }
+                .sortedBy { it.cleanTitle.lowercase() }
+            BottomPod.RECENT -> {
+                val byId = allGames.associateBy { it.id }
+                settings.recentGameIds.mapNotNull { byId[it] }
+            }
+            BottomPod.SEARCH -> {
+                val q = searchQuery.trim().lowercase()
+                if (q.isBlank()) allGames.take(60)
+                else allGames.filter {
+                    it.cleanTitle.lowercase().contains(q) ||
+                        it.platformId.lowercase().contains(q)
+                }
+            }
+            BottomPod.HOME, BottomPod.SETTINGS -> gamesByPlatform[selectedPlatformId].orEmpty()
+        }
+
+    val selectedGame: GameItem?
+        get() = currentGames.getOrNull(selectedGameIndex.coerceIn(0, (currentGames.size - 1).coerceAtLeast(0)))
+
+    val activePlatform: PlatformSpec?
+        get() = PlatformRegistry.findById(selectedPlatformId)
+}
+
+/**
+ * Shared reactive ViewModel synchronized in real time between the top 6" screen
+ * and the bottom 3.92" secondary presentation on the AYN Thor.
+ */
+class ThorViewModel(application: Application) : AndroidViewModel(application) {
+
+    private val appContext = application.applicationContext
+    private val settingsStore = SettingsStore(appContext)
+    private val artworkRepo = ArtworkRepository(appContext)
+    val feedback = FeedbackController(appContext)
+    private var artworkSyncJob: Job? = null
+
+    private val _uiState = MutableStateFlow(
+        ThorUiState(
+            settings = settingsStore.load(),
+            hasStoragePermission = checkStoragePermission()
+        )
+    )
+    val uiState: StateFlow<ThorUiState> = _uiState.asStateFlow()
+
+    init {
+        refreshAll()
+        startTelemetryLoop()
+    }
+
+    private fun startTelemetryLoop() {
+        viewModelScope.launch(Dispatchers.Default) {
+            while (isActive) {
+                val info = SystemInfoProvider.read(appContext)
+                _uiState.update { it.copy(telemetry = info) }
+                delay(5000L)
+            }
+        }
+    }
+
+    fun checkStoragePermission(): Boolean {
+        return Environment.isExternalStorageManager()
+    }
+
+    fun onResumeActivity() {
+        val granted = checkStoragePermission()
+        val prev = _uiState.value.hasStoragePermission
+        _uiState.update { it.copy(hasStoragePermission = granted) }
+        if (granted && !prev) {
+            rescanLibrary()
+        }
+        val s = _uiState.value.settings
+        feedback.resumeBgm(s.bgmEnabled, s.bgmFilePath)
+    }
+
+    fun onPauseActivity() {
+        feedback.pauseBgm()
+    }
+
+    fun setSecondaryDisplayConnected(connected: Boolean) {
+        _uiState.update { it.copy(secondaryDisplayConnected = connected) }
+    }
+
+    fun refreshAll() {
+        rescanLibrary()
+        loadInstalledApps()
+        val s = _uiState.value.settings
+        feedback.updateBgm(s.bgmEnabled, s.bgmFilePath)
+    }
+
+    fun rescanLibrary() {
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update { it.copy(isScanning = true) }
+            MameNameCatalog.ensureLoaded(appContext)
+            val currentSettings = _uiState.value.settings
+            val roots = currentSettings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val customCfg = CustomConfigRepository.load(roots)
+            PlatformRegistry.applyCustomConfig(customCfg)
+            val cfgPath = CustomConfigRepository.resolveConfigFile(roots).absolutePath
+            val scanned = RomScanner.scan(roots, currentSettings.hiddenGameIds)
+
+            // Pick a platform that actually has games if the current one is empty
+            val currentPid = _uiState.value.selectedPlatformId
+            val bestPlatform = if (!scanned[currentPid].isNullOrEmpty()) {
+                currentPid
+            } else {
+                PlatformRegistry.platforms.firstOrNull { !scanned[it.id].isNullOrEmpty() }?.id ?: currentPid
+            }
+
+            _uiState.update {
+                it.copy(
+                    gamesByPlatform = scanned,
+                    selectedPlatformId = bestPlatform,
+                    selectedGameIndex = 0,
+                    isScanning = false,
+                    hasStoragePermission = checkStoragePermission(),
+                    customConfigPath = cfgPath,
+                    customConfigVersion = it.customConfigVersion + 1
+                )
+            }
+
+            // Preload cached boxart for immediate display
+            val visibleGames = scanned[bestPlatform].orEmpty().take(12)
+            visibleGames.forEach { requestArtwork(it) }
+        }
+    }
+
+    fun loadInstalledApps() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val pinned = _uiState.value.settings.pinnedAppPackages
+            val apps = AppLauncher.loadInstalledApps(appContext, pinned)
+            val icons = HashMap<String, Bitmap>()
+            apps.forEach { app ->
+                AppLauncher.loadAppIconBitmap(appContext, app.packageName, 128)?.let { bmp ->
+                    icons[app.packageName] = bmp
+                }
+            }
+            _uiState.update { it.copy(installedApps = apps, appIconMap = icons) }
+        }
+    }
+
+    fun requestArtwork(game: GameItem) {
+        if (_uiState.value.artworkMap.containsKey(game.id)) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val bitmap = artworkRepo.loadOrFetch(game) ?: return@launch
+            putUiArtwork(game.id, bitmap)
+        }
+    }
+
+    private fun putUiArtwork(gameId: String, bitmap: Bitmap) {
+        _uiState.update { state ->
+            if (state.artworkMap.containsKey(gameId)) return@update state
+            val updated = LinkedHashMap<String, Bitmap>(state.artworkMap.size + 1)
+            // Keep UI bitmap map bounded so scrolling/syncing 1,500+ games stays memory-safe
+            val dropCount = (state.artworkMap.size - 55).coerceAtLeast(0)
+            var skipped = 0
+            for ((k, v) in state.artworkMap) {
+                if (skipped < dropCount) {
+                    skipped++
+                } else {
+                    updated[k] = v
+                }
+            }
+            updated[gameId] = bitmap
+            state.copy(artworkMap = updated)
+        }
+    }
+
+    /**
+     * Downloads box art for every game across all platforms (or a single platform) in the background,
+     * saving directly to disk cache with live progress updates.
+     */
+    fun startDownloadAllBoxart(onlyPlatformId: String? = null) {
+        if (artworkSyncJob?.isActive == true) return
+        val gamesByPlatform = _uiState.value.gamesByPlatform
+        val targetEntries = if (onlyPlatformId != null) {
+            listOfNotNull(gamesByPlatform[onlyPlatformId]?.let { onlyPlatformId to it })
+        } else {
+            PlatformRegistry.platforms.mapNotNull { spec ->
+                val list = gamesByPlatform[spec.id]
+                if (!list.isNullOrEmpty()) spec.id to list else null
+            }
+        }
+        val totalGames = targetEntries.sumOf { it.second.size }
+        if (totalGames == 0) {
+            postStatus("No games found to download artwork for")
+            return
+        }
+
+        triggerConfirmFeedback()
+        artworkRepo.clearMissedCache()
+
+        artworkSyncJob = viewModelScope.launch(Dispatchers.IO) {
+            val processed = AtomicInteger(0)
+            val downloaded = AtomicInteger(0)
+            val alreadyCached = AtomicInteger(0)
+            val notFound = AtomicInteger(0)
+            val semaphore = Semaphore(6)
+
+            _uiState.update {
+                it.copy(
+                    artworkSync = ArtworkSyncState(
+                        isSyncing = true,
+                        total = totalGames,
+                        currentPlatformLabel = "Indexing..."
+                    )
+                )
+            }
+
+            try {
+                for ((platformId, games) in targetEntries) {
+                    val platform = PlatformRegistry.findById(platformId) ?: continue
+                    _uiState.update {
+                        it.copy(
+                            artworkSync = it.artworkSync.copy(
+                                currentPlatformLabel = "Indexing ${platform.shortName}..."
+                            )
+                        )
+                    }
+                    val index = artworkRepo.loadPlatformIndex(platform)
+                    _uiState.update {
+                        it.copy(
+                            artworkSync = it.artworkSync.copy(
+                                currentPlatformLabel = platform.shortName
+                            )
+                        )
+                    }
+
+                    coroutineScope {
+                        games.map { game ->
+                            async {
+                                semaphore.withPermit {
+                                    val outcome = artworkRepo.syncGameToDisk(
+                                        game = game,
+                                        platform = platform,
+                                        index = index,
+                                        forceRetryMissed = true
+                                    )
+                                    when (outcome) {
+                                        ArtworkSyncOutcome.DOWNLOADED -> downloaded.incrementAndGet()
+                                        ArtworkSyncOutcome.ALREADY_CACHED -> alreadyCached.incrementAndGet()
+                                        ArtworkSyncOutcome.NOT_FOUND -> notFound.incrementAndGet()
+                                    }
+                                    val doneCount = processed.incrementAndGet()
+
+                                    // Immediately refresh currently visible game if it just downloaded
+                                    if (outcome == ArtworkSyncOutcome.DOWNLOADED &&
+                                        _uiState.value.selectedGame?.id == game.id
+                                    ) {
+                                        artworkRepo.getCachedBitmap(game)?.let { bmp ->
+                                            putUiArtwork(game.id, bmp)
+                                        }
+                                    }
+
+                                    if (doneCount == totalGames || doneCount % 4 == 0 || outcome == ArtworkSyncOutcome.DOWNLOADED) {
+                                        _uiState.update { st ->
+                                            st.copy(
+                                                artworkSync = st.artworkSync.copy(
+                                                    processed = doneCount,
+                                                    downloaded = downloaded.get(),
+                                                    alreadyCached = alreadyCached.get(),
+                                                    notFound = notFound.get()
+                                                )
+                                            )
+                                        }
+                                    }
+                                }
+                            }
+                        }.awaitAll()
+                    }
+                }
+
+                // Preload visible games for the currently selected console from the fresh disk cache
+                val currentVisible = _uiState.value.currentGames.take(12)
+                currentVisible.forEach { game ->
+                    artworkRepo.getCachedBitmap(game)?.let { bmp -> putUiArtwork(game.id, bmp) }
+                }
+
+                val found = downloaded.get() + alreadyCached.get()
+                _uiState.update {
+                    it.copy(
+                        artworkSync = ArtworkSyncState(
+                            isSyncing = false,
+                            processed = totalGames,
+                            total = totalGames,
+                            downloaded = downloaded.get(),
+                            alreadyCached = alreadyCached.get(),
+                            notFound = notFound.get(),
+                            currentPlatformLabel = "Done"
+                        )
+                    )
+                }
+                postStatus("Boxart synced: $found / $totalGames ready (${downloaded.get()} new)")
+            } catch (_: CancellationException) {
+                _uiState.update { st ->
+                    st.copy(
+                        artworkSync = st.artworkSync.copy(
+                            isSyncing = false,
+                            currentPlatformLabel = "Stopped"
+                        )
+                    )
+                }
+                postStatus("Boxart download stopped (${downloaded.get()} new saved)")
+            }
+        }
+    }
+
+    fun cancelBoxartDownload() {
+        artworkSyncJob?.cancel()
+        artworkSyncJob = null
+    }
+
+    fun selectPod(pod: BottomPod) {
+        triggerNavFeedback()
+        _uiState.update {
+            it.copy(
+                activePod = pod,
+                selectedGameIndex = 0,
+                gameMenuTarget = null
+            )
+        }
+    }
+
+    fun selectPlatform(platformId: String) {
+        triggerNavFeedback()
+        _uiState.update {
+            it.copy(
+                activePod = BottomPod.CONSOLES,
+                selectedPlatformId = platformId,
+                selectedGameIndex = 0,
+                gameMenuTarget = null
+            )
+        }
+        _uiState.value.gamesByPlatform[platformId]?.take(8)?.forEach { requestArtwork(it) }
+    }
+
+    fun cyclePlatform(delta: Int) {
+        val list = _uiState.value.visiblePlatforms
+        if (list.isEmpty()) return
+        val curIdx = list.indexOfFirst { it.id == _uiState.value.selectedPlatformId }.coerceAtLeast(0)
+        val nextIdx = (curIdx + delta + list.size) % list.size
+        selectPlatform(list[nextIdx].id)
+    }
+
+    fun selectGameIndex(index: Int) {
+        val games = _uiState.value.currentGames
+        if (games.isEmpty()) return
+        val clamped = index.coerceIn(0, games.lastIndex)
+        if (clamped != _uiState.value.selectedGameIndex) {
+            triggerNavFeedback()
+        }
+        _uiState.update { it.copy(selectedGameIndex = clamped) }
+        // Prefetch boxart for selected game and immediate neighbors
+        for (offset in -2..2) {
+            games.getOrNull(clamped + offset)?.let { requestArtwork(it) }
+        }
+    }
+
+    fun moveSelection(delta: Int) {
+        val state = _uiState.value
+        if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
+            val count = state.topDesktopApps.size
+            if (count == 0) return
+            val next = (state.selectedAppIndex + delta + count) % count
+            if (next != state.selectedAppIndex) triggerNavFeedback()
+            _uiState.update { it.copy(selectedAppIndex = next) }
+        } else {
+            val games = state.currentGames
+            if (games.isEmpty()) return
+            val next = (state.selectedGameIndex + delta).coerceIn(0, games.lastIndex)
+            selectGameIndex(next)
+        }
+    }
+
+    fun updateSearchQuery(query: String) {
+        _uiState.update {
+            it.copy(
+                activePod = BottomPod.SEARCH,
+                searchQuery = query,
+                selectedGameIndex = 0
+            )
+        }
+    }
+
+    fun openGameMenu(game: GameItem?) {
+        triggerNavFeedback()
+        _uiState.update { it.copy(gameMenuTarget = game) }
+    }
+
+    fun resolveEmulatorForGame(game: GameItem): EmulatorOption? {
+        val platform = PlatformRegistry.findById(game.platformId) ?: return null
+        val settings = _uiState.value.settings
+        val overrideId = settings.gameEmulatorOverrides[game.id]
+            ?: settings.platformEmulatorOverrides[game.platformId]
+        if (overrideId != null) {
+            platform.emulators.firstOrNull { it.id == overrideId }?.let { return it }
+        }
+        // Prefer the first installed emulator, falling back to the primary default
+        return platform.emulators.firstOrNull { EmulatorLauncher.findInstalledPackage(appContext, it) != null }
+            ?: platform.emulators.firstOrNull()
+    }
+
+    fun launchSelected() {
+        val state = _uiState.value
+        if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
+            val app = state.topDesktopApps.getOrNull(state.selectedAppIndex) ?: return
+            launchAndroidApp(app.packageName, app.label)
+        } else {
+            val game = state.selectedGame ?: return
+            launchGame(game)
+        }
+    }
+
+    fun launchGame(game: GameItem) {
+        triggerConfirmFeedback()
+        val emulator = resolveEmulatorForGame(game)
+        if (emulator == null) {
+            postStatus("No emulator configured for ${game.platformId}.")
+            return
+        }
+        when (val result = EmulatorLauncher.launch(appContext, game, emulator)) {
+            is LaunchResult.Success -> {
+                recordRecentGame(game.id)
+                postStatus(result.message)
+            }
+            is LaunchResult.Error -> postStatus(result.message)
+        }
+    }
+
+    fun launchAndroidApp(packageName: String, label: String) {
+        triggerConfirmFeedback()
+        val ok = AppLauncher.launchApp(appContext, packageName)
+        postStatus(if (ok) "Opening $label..." else "Could not open $label")
+    }
+
+    fun toggleFavorite(game: GameItem) {
+        triggerConfirmFeedback()
+        updateSettings { s ->
+            val updated = if (game.id in s.favoriteGameIds) {
+                s.favoriteGameIds - game.id
+            } else {
+                s.favoriteGameIds + game.id
+            }
+            s.copy(favoriteGameIds = updated)
+        }
+        val isFav = game.id in _uiState.value.settings.favoriteGameIds
+        postStatus(if (isFav) "Added to Favorites: ${game.cleanTitle}" else "Removed from Favorites")
+    }
+
+    fun hideGame(game: GameItem) {
+        triggerConfirmFeedback()
+        updateSettings { s -> s.copy(hiddenGameIds = s.hiddenGameIds + game.id) }
+        _uiState.update { it.copy(gameMenuTarget = null) }
+        rescanLibrary()
+        postStatus("Hidden: ${game.cleanTitle}")
+    }
+
+    fun unhideAllGames() {
+        updateSettings { it.copy(hiddenGameIds = emptySet()) }
+        rescanLibrary()
+        postStatus("Restored all hidden games")
+    }
+
+    fun setPlatformEmulator(platformId: String, emulatorId: String) {
+        triggerConfirmFeedback()
+        updateSettings { s ->
+            s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to emulatorId))
+        }
+        postStatus("Updated emulator for $platformId")
+    }
+
+    /**
+     * Binds any installed Android app as a custom emulator for a platform,
+     * persisting it to <ROMs>/linuxthor_custom.json and activating it immediately.
+     */
+    fun bindInstalledAppAsEmulator(
+        platformId: String,
+        app: InstalledAppInfo,
+        romExtraKey: String? = null
+    ) {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val safeId = "custom_${app.packageName.replace('.', '_')}"
+            val entry = CustomEmulatorConfig(
+                platformId = platformId,
+                id = safeId,
+                displayName = "${app.label} (Custom)",
+                packageName = app.packageName,
+                romExtraKey = romExtraKey?.trim()?.takeIf { it.isNotEmpty() }
+            )
+            val updated = CustomConfigRepository.addOrUpdateEmulator(roots, entry)
+            PlatformRegistry.applyCustomConfig(updated)
+            updateSettings { s ->
+                s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to safeId))
+            }
+            _uiState.update {
+                it.copy(
+                    customConfigPath = CustomConfigRepository.resolveConfigFile(roots).absolutePath,
+                    customConfigVersion = it.customConfigVersion + 1
+                )
+            }
+            postStatus("Bound ${app.label} to ${platformId.uppercase()}")
+        }
+    }
+
+    fun removeCustomEmulator(platformId: String, emulatorId: String) {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val updated = CustomConfigRepository.removeEmulator(roots, platformId, emulatorId)
+            PlatformRegistry.applyCustomConfig(updated)
+            updateSettings { s ->
+                val overrides = if (s.platformEmulatorOverrides[platformId] == emulatorId) {
+                    s.platformEmulatorOverrides - platformId
+                } else {
+                    s.platformEmulatorOverrides
+                }
+                s.copy(platformEmulatorOverrides = overrides)
+            }
+            _uiState.update {
+                it.copy(customConfigVersion = it.customConfigVersion + 1)
+            }
+            postStatus("Removed custom emulator")
+        }
+    }
+
+    /**
+     * Reloads <ROMs>/linuxthor_custom.json (creating a starter file if absent) and rescans ROMs.
+     */
+    fun reloadCustomEmulatorConfig() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val file = CustomConfigRepository.ensureTemplateFile(roots)
+            val cfg = CustomConfigRepository.load(roots)
+            PlatformRegistry.applyCustomConfig(cfg)
+            rescanLibrary()
+            val emuCount = cfg.customEmulators.size
+            val platCount = cfg.customPlatforms.size
+            val pathHint = file?.name ?: CustomConfigRepository.FILE_NAME
+            postStatus("Loaded $pathHint ($emuCount emulators, $platCount platforms)")
+        }
+    }
+
+    fun setGameEmulator(gameId: String, emulatorId: String?) {
+        triggerConfirmFeedback()
+        updateSettings { s ->
+            val map = if (emulatorId == null) {
+                s.gameEmulatorOverrides - gameId
+            } else {
+                s.gameEmulatorOverrides + (gameId to emulatorId)
+            }
+            s.copy(gameEmulatorOverrides = map)
+        }
+        postStatus(if (emulatorId == null) "Reset game emulator to platform default" else "Saved per-game emulator")
+    }
+
+    fun togglePinnedApp(packageName: String) {
+        triggerConfirmFeedback()
+        val alreadyPinned = packageName in _uiState.value.settings.pinnedAppPackages
+        if (!alreadyPinned && _uiState.value.settings.pinnedAppPackages.size >= 5) {
+            // Keep max 5 top-screen apps by replacing the oldest slot or informing user
+            updateSettings { s ->
+                s.copy(pinnedAppPackages = (s.pinnedAppPackages.drop(1) + packageName))
+            }
+            postStatus("Pinned to Top 5 (replaced oldest slot)")
+        } else {
+            updateSettings { s ->
+                val list = if (alreadyPinned) {
+                    s.pinnedAppPackages - packageName
+                } else {
+                    s.pinnedAppPackages + packageName
+                }
+                s.copy(pinnedAppPackages = list)
+            }
+            postStatus(if (alreadyPinned) "Removed from Top 5 bar" else "Pinned to Top 5 bar")
+        }
+        loadInstalledApps()
+    }
+
+    // --- Personalization settings (Cocoon + LinuxThor) ---
+
+    fun setThemePreset(preset: LinuxThemePreset) {
+        triggerConfirmFeedback()
+        updateSettings { it.copy(themePreset = preset) }
+        postStatus("Theme: ${preset.displayName}")
+    }
+
+    fun setSurfaceStyle(style: SurfaceStyle) {
+        triggerConfirmFeedback()
+        updateSettings { it.copy(surfaceStyle = style) }
+    }
+
+    fun setLayoutMode(mode: GameLayoutMode) {
+        triggerConfirmFeedback()
+        updateSettings { it.copy(layoutMode = mode) }
+    }
+
+    fun setSingleScreenMode(enabled: Boolean) {
+        triggerConfirmFeedback()
+        updateSettings { it.copy(singleScreenMode = enabled) }
+    }
+
+    fun setClickSoundsEnabled(enabled: Boolean) {
+        updateSettings { it.copy(uiClickSoundsEnabled = enabled) }
+        if (enabled) feedback.playConfirm(soundEnabled = true, hapticsEnabled = false)
+    }
+
+    fun setHapticsEnabled(enabled: Boolean) {
+        updateSettings { it.copy(hapticsEnabled = enabled) }
+        if (enabled) feedback.playConfirm(soundEnabled = false, hapticsEnabled = true)
+    }
+
+    fun setBgmEnabled(enabled: Boolean) {
+        updateSettings { it.copy(bgmEnabled = enabled) }
+        val s = _uiState.value.settings
+        feedback.updateBgm(enabled, s.bgmFilePath)
+    }
+
+    fun setBgmFilePath(path: String?) {
+        updateSettings { it.copy(bgmFilePath = path, bgmEnabled = path != null) }
+        feedback.updateBgm(path != null, path)
+        postStatus(if (path != null) "Custom BGM set" else "BGM cleared")
+    }
+
+    fun setCustomWallpaperPath(path: String?) {
+        updateSettings { it.copy(customWallpaperPath = path) }
+        postStatus(if (path != null) "Custom wallpaper applied" else "Wallpaper cleared (OLED black)")
+    }
+
+    fun addRomRootPath(path: String) {
+        val trimmed = path.trim()
+        if (trimmed.isBlank()) return
+        updateSettings { s ->
+            if (trimmed in s.romRootPaths) s
+            else s.copy(romRootPaths = s.romRootPaths + trimmed)
+        }
+        rescanLibrary()
+        postStatus("Added ROM folder: $trimmed")
+    }
+
+    fun removeRomRootPath(path: String) {
+        updateSettings { s -> s.copy(romRootPaths = s.romRootPaths - path) }
+        rescanLibrary()
+    }
+
+    fun clearBoxartCache() {
+        cancelBoxartDownload()
+        viewModelScope.launch(Dispatchers.IO) {
+            artworkRepo.clearCache()
+            _uiState.update {
+                it.copy(
+                    artworkMap = emptyMap(),
+                    artworkSync = ArtworkSyncState()
+                )
+            }
+            postStatus("Boxart cache cleared")
+        }
+    }
+
+    fun postStatus(message: String) {
+        _uiState.update { it.copy(statusMessage = message) }
+        viewModelScope.launch {
+            delay(3200L)
+            _uiState.update { state ->
+                if (state.statusMessage == message) state.copy(statusMessage = null) else state
+            }
+        }
+    }
+
+    private fun recordRecentGame(gameId: String) {
+        updateSettings { s ->
+            val updated = (listOf(gameId) + s.recentGameIds.filterNot { it == gameId }).take(25)
+            s.copy(recentGameIds = updated)
+        }
+    }
+
+    private fun updateSettings(transform: (UserSettings) -> UserSettings) {
+        val next = transform(_uiState.value.settings)
+        settingsStore.save(next)
+        _uiState.update { it.copy(settings = next) }
+    }
+
+    private fun triggerNavFeedback() {
+        val s = _uiState.value.settings
+        feedback.playNavigate(s.uiClickSoundsEnabled, s.hapticsEnabled)
+    }
+
+    private fun triggerConfirmFeedback() {
+        val s = _uiState.value.settings
+        feedback.playConfirm(s.uiClickSoundsEnabled, s.hapticsEnabled)
+    }
+
+    override fun onCleared() {
+        feedback.release()
+        super.onCleared()
+    }
+}
