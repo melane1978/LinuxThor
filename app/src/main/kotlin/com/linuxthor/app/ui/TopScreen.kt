@@ -21,6 +21,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -37,6 +38,7 @@ import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.CheckCircle
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Gamepad
+import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
@@ -778,15 +780,18 @@ private fun TopDesktopHomeView(
         ?.let { id -> state.allGames.firstOrNull { it.id == id } }
 
     Box(modifier = Modifier.fillMaxSize()) {
-        // Subtle Resume pill in the top-right corner when a recent game exists
+        // Clear "Last Played" shortcut pill in the top-right corner when a recent game exists
         if (latestGame != null) {
+            val latestPlatform = PlatformRegistry.findById(latestGame.platformId)?.shortName
+                ?: latestGame.platformId.uppercase()
             Surface(
-                color = Color.Black.copy(alpha = 0.62f),
+                color = Color.Black.copy(alpha = 0.68f),
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(top = 4.dp)
+                    .widthIn(max = 260.dp)
                     .clickable { viewModel.launchGame(latestGame) }
             ) {
                 Row(
@@ -794,19 +799,30 @@ private fun TopDesktopHomeView(
                     verticalAlignment = Alignment.CenterVertically
                 ) {
                     Icon(
-                        imageVector = Icons.Rounded.PlayArrow,
+                        imageVector = Icons.Rounded.History,
                         contentDescription = null,
                         tint = palette.accent,
-                        modifier = Modifier.size(15.dp)
+                        modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(
-                        text = latestGame.cleanTitle,
-                        style = MaterialTheme.typography.labelMedium,
-                        color = Color.White,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis
-                    )
+                    Spacer(modifier = Modifier.width(6.dp))
+                    Column {
+                        Text(
+                            text = "RECENT  •  $latestPlatform",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.Bold,
+                            fontSize = 9.sp,
+                            maxLines = 1
+                        )
+                        Text(
+                            text = latestGame.cleanTitle,
+                            style = MaterialTheme.typography.labelMedium,
+                            color = Color.White,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
                 }
             }
         }

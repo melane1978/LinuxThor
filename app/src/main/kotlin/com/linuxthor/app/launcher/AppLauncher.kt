@@ -1,11 +1,13 @@
 package com.linuxthor.app.launcher
 
+import android.app.ActivityOptions
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.Canvas
 import android.graphics.drawable.BitmapDrawable
 import android.graphics.drawable.Drawable
+import android.view.Display
 import com.linuxthor.app.data.InstalledAppInfo
 
 /**
@@ -66,7 +68,12 @@ object AppLauncher {
         return try {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            context.startActivity(intent)
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+            try {
+                context.startActivity(intent, options.toBundle())
+            } catch (_: Exception) {
+                context.startActivity(intent)
+            }
             true
         } catch (_: Exception) {
             false

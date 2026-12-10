@@ -121,6 +121,7 @@ data class UserSettings(
     val surfaceStyle: SurfaceStyle = SurfaceStyle.GLASS,
     val layoutMode: GameLayoutMode = GameLayoutMode.CAROUSEL,
     val singleScreenMode: Boolean = false,
+    val nowPlayingBottomScreen: Boolean = true,
     val uiClickSoundsEnabled: Boolean = false,
     val hapticsEnabled: Boolean = false,
     val bgmEnabled: Boolean = false,

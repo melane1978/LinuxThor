@@ -49,6 +49,7 @@ import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -147,6 +148,44 @@ fun BottomScreen(
                 .fillMaxSize()
                 .padding(horizontal = if (embeddedInTopScreen) 4.dp else 10.dp, vertical = 8.dp)
         ) {
+            if (!embeddedInTopScreen && !state.topScreenResumed && state.settings.nowPlayingBottomScreen) {
+                val activeTitle = state.activeGameSession?.game?.cleanTitle ?: state.activeAppName ?: "Running on top screen"
+                Surface(
+                    color = palette.accent.copy(alpha = 0.16f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.55f)),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(bottom = 6.dp)
+                        .clickable { viewModel.setShowBottomMenuDuringGame(false) }
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Text(
+                            text = "Playing: $activeTitle",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textPrimary,
+                            fontWeight = FontWeight.Bold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f)
+                        )
+                        Spacer(modifier = Modifier.width(8.dp))
+                        Text(
+                            text = "Now Playing ›",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    }
+                }
+            }
+
             if (!embeddedInTopScreen) {
                 PodTabBar(activePod = state.activePod, onSelectPod = { viewModel.selectPod(it) })
                 Spacer(modifier = Modifier.height(8.dp))
@@ -635,6 +674,9 @@ private fun PersonalizationTab(
         SettingSwitchRow("Single-Screen Mode (keep all UI on top screen)", s.singleScreenMode) {
             viewModel.setSingleScreenMode(it)
         }
+        SettingSwitchRow("Now Playing Screen (bottom display in games)", s.nowPlayingBottomScreen) {
+            viewModel.setNowPlayingBottomScreen(it)
+        }
         SettingSwitchRow("UI Click Sounds (off by default)", s.uiClickSoundsEnabled) {
             viewModel.setClickSoundsEnabled(it)
         }
@@ -934,6 +976,7 @@ private fun LibraryTab(
 ) {
     val palette = LocalLinuxPalette.current
     val sync = state.artworkSync
+    val upd = state.appUpdate
     val activePlatform = state.activePlatform
 
     Column(
@@ -942,6 +985,113 @@ private fun LibraryTab(
             .verticalScroll(rememberScrollState()),
         verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
+        // GitHub Releases self-updater card
+        Surface(
+            color = palette.surface,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, if (upd.updateAvailable) palette.success else palette.border),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Column(
+                modifier = Modifier.padding(10.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Text(
+                        text = "LinuxThor Updates (GitHub)",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (upd.updateAvailable) palette.success else palette.accent,
+                        fontWeight = FontWeight.Bold
+                    )
+                    Text(
+                        text = "v${upd.currentVersion}",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary,
+                        fontWeight = FontWeight.Bold
+                    )
+                }
+
+                Text(
+                    text = upd.statusText,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (upd.updateAvailable) palette.textPrimary else palette.textSecondary,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                if (upd.isDownloading) {
+                    LinearProgressIndicator(
+                        progress = { upd.downloadProgress },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(6.dp)
+                            .clip(RoundedCornerShape(3.dp)),
+                        color = palette.success,
+                        trackColor = palette.border
+                    )
+                }
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (upd.updateAvailable && !upd.isDownloading) {
+                        Button(
+                            onClick = { viewModel.downloadAndInstallUpdate() },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.success,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier.weight(1.3f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                if (upd.downloadedApkPath != null) "Install ${upd.latestRelease?.tagName ?: "Update"}"
+                                else "Download & Install",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                    } else {
+                        Button(
+                            onClick = { viewModel.checkForUpdates() },
+                            enabled = !upd.isChecking && !upd.isDownloading,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = palette.accent,
+                                contentColor = Color.Black
+                            ),
+                            modifier = Modifier.weight(1.3f),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp)
+                        ) {
+                            Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(4.dp))
+                            Text(
+                                if (upd.isChecking) "Checking..." else "Check for Updates",
+                                fontWeight = FontWeight.Bold,
+                                fontSize = 11.sp,
+                                maxLines = 1
+                            )
+                        }
+                    }
+
+                    OutlinedButton(
+                        onClick = { viewModel.openGitHubReleases() },
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.weight(0.85f),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                    ) {
+                        Text("GitHub", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                    }
+                }
+            }
+        }
         // Bulk Boxart Downloader Card (Cocoon-style)
         Surface(
             color = palette.surface,

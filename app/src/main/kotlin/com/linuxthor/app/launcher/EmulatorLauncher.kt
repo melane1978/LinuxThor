@@ -1,11 +1,13 @@
 package com.linuxthor.app.launcher
 
+import android.app.ActivityOptions
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Environment
+import android.view.Display
 import androidx.core.content.FileProvider
 import com.linuxthor.app.data.EmulatorLaunchMode
 import com.linuxthor.app.data.EmulatorOption
@@ -246,7 +248,13 @@ object EmulatorLauncher {
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
             }
-            context.startActivity(intent)
+            // Always target the primary 6" top display even when launched via touch on the bottom screen
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+            try {
+                context.startActivity(intent, options.toBundle())
+            } catch (_: Exception) {
+                context.startActivity(intent)
+            }
             true
         } catch (_: Exception) {
             false

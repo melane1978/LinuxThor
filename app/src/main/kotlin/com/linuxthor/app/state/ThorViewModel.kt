@@ -23,11 +23,16 @@ import com.linuxthor.app.data.SettingsStore
 import com.linuxthor.app.data.SurfaceStyle
 import com.linuxthor.app.data.UserSettings
 import com.linuxthor.app.launcher.AppLauncher
+import com.linuxthor.app.launcher.AppUpdater
 import com.linuxthor.app.launcher.EmulatorLauncher
 import com.linuxthor.app.launcher.FeedbackController
+import com.linuxthor.app.launcher.InstallLaunchOutcome
 import com.linuxthor.app.launcher.LaunchResult
+import com.linuxthor.app.launcher.ReleaseInfo
 import com.linuxthor.app.launcher.SystemInfoProvider
 import com.linuxthor.app.launcher.SystemTelemetry
+import java.io.File
+import java.util.Locale
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -58,6 +63,25 @@ data class ArtworkSyncState(
     val progressFraction: Float get() = if (total > 0) (processed.toFloat() / total).coerceIn(0f, 1f) else 0f
 }
 
+data class AppUpdateState(
+    val currentVersion: String = "1.2.0",
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val latestRelease: ReleaseInfo? = null,
+    val updateAvailable: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val statusText: String = "Checks GitHub Releases (melane1978/LinuxThor)"
+)
+
+data class ActiveGameSession(
+    val game: GameItem,
+    val emulatorName: String,
+    val platformShortName: String,
+    val platformAccentHex: Long,
+    val startedAtMs: Long = System.currentTimeMillis()
+)
+
 data class ThorUiState(
     val settings: UserSettings = UserSettings(),
     val activePod: BottomPod = BottomPod.HOME,
@@ -73,12 +97,29 @@ data class ThorUiState(
     val isScanning: Boolean = false,
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
+    val topScreenResumed: Boolean = true,
+    val activeGameSession: ActiveGameSession? = null,
+    val activeAppName: String? = null,
+    val activeAppPackage: String? = null,
+    val activeAppStartedAtMs: Long = 0L,
+    val showBottomMenuDuringGame: Boolean = false,
+    val oledBlackout: Boolean = false,
     val statusMessage: String? = null,
     val gameMenuTarget: GameItem? = null,
     val artworkSync: ArtworkSyncState = ArtworkSyncState(),
+    val appUpdate: AppUpdateState = AppUpdateState(),
     val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
     val customConfigVersion: Int = 0
 ) {
+    /**
+     * Whether the bottom screen should currently render the Now Playing companion
+     * (instead of the regular Pods menu) while a game or app runs on the top display.
+     */
+    val shouldShowNowPlaying: Boolean
+        get() = !topScreenResumed &&
+            settings.nowPlayingBottomScreen &&
+            !showBottomMenuDuringGame &&
+            (activeGameSession != null || activeAppName != null || activePod != BottomPod.SETTINGS)
     /**
      * Platforms that contain games first, followed by remaining core platforms so the user always sees their library.
      */
@@ -142,7 +183,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     private val _uiState = MutableStateFlow(
         ThorUiState(
             settings = settingsStore.load(),
-            hasStoragePermission = checkStoragePermission()
+            hasStoragePermission = checkStoragePermission(),
+            appUpdate = AppUpdateState(currentVersion = AppUpdater.getInstalledVersion(appContext))
         )
     )
     val uiState: StateFlow<ThorUiState> = _uiState.asStateFlow()
@@ -169,7 +211,14 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun onResumeActivity() {
         val granted = checkStoragePermission()
         val prev = _uiState.value.hasStoragePermission
-        _uiState.update { it.copy(hasStoragePermission = granted) }
+        _uiState.update {
+            it.copy(
+                hasStoragePermission = granted,
+                topScreenResumed = true,
+                showBottomMenuDuringGame = false,
+                oledBlackout = false
+            )
+        }
         if (granted && !prev) {
             rescanLibrary()
         }
@@ -178,7 +227,17 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun onPauseActivity() {
+        _uiState.update { it.copy(topScreenResumed = false) }
         feedback.pauseBgm()
+    }
+
+    fun setShowBottomMenuDuringGame(show: Boolean) {
+        triggerNavFeedback()
+        _uiState.update { it.copy(showBottomMenuDuringGame = show, oledBlackout = false) }
+    }
+
+    fun setOledBlackout(enabled: Boolean) {
+        _uiState.update { it.copy(oledBlackout = enabled) }
     }
 
     fun setSecondaryDisplayConnected(connected: Boolean) {
@@ -414,6 +473,168 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         artworkSyncJob = null
     }
 
+    /**
+     * Queries GitHub Releases for a newer signed LinuxThor release APK.
+     */
+    fun checkForUpdates() {
+        val current = _uiState.value.appUpdate
+        if (current.isChecking || current.isDownloading) return
+        triggerConfirmFeedback()
+        val installedVersion = AppUpdater.getInstalledVersion(appContext)
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    currentVersion = installedVersion,
+                    isChecking = true,
+                    statusText = "Checking GitHub Releases..."
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = AppUpdater.fetchLatestRelease()
+            result.fold(
+                onSuccess = { release ->
+                    val newer = AppUpdater.isNewerVersion(release.versionName, installedVersion)
+                    val sizeMb = if (release.apkSizeBytes > 0L) {
+                        String.format(Locale.US, " (%.1f MB)", release.apkSizeBytes / (1024f * 1024f))
+                    } else {
+                        ""
+                    }
+                    val status = when {
+                        newer && release.apkUrl != null -> "Update available: ${release.tagName}$sizeMb"
+                        newer -> "New release ${release.tagName} found (open GitHub to download)"
+                        else -> "Up to date (v$installedVersion is latest)"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                currentVersion = installedVersion,
+                                isChecking = false,
+                                latestRelease = release,
+                                updateAvailable = newer,
+                                downloadedApkPath = null,
+                                statusText = status
+                            )
+                        )
+                    }
+                    postStatus(status)
+                },
+                onFailure = { err ->
+                    val msg = "Update check failed: ${err.message ?: "no connection"}"
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                isChecking = false,
+                                statusText = msg
+                            )
+                        )
+                    }
+                    postStatus(msg)
+                }
+            )
+        }
+    }
+
+    /**
+     * Downloads the latest release APK (if not already downloaded) and launches
+     * Android's system package installer directly over the existing LinuxThor install.
+     */
+    fun downloadAndInstallUpdate() {
+        val upd = _uiState.value.appUpdate
+        if (upd.isDownloading) return
+        val release = upd.latestRelease ?: return
+        val apkUrl = release.apkUrl
+        if (apkUrl.isNullOrBlank()) {
+            AppUpdater.openReleasesInBrowser(appContext, release.htmlUrl)
+            return
+        }
+
+        triggerConfirmFeedback()
+
+        // If already downloaded (e.g. user just granted Install Unknown Apps), launch installer immediately
+        val cachedApk = upd.downloadedApkPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        if (cachedApk != null) {
+            launchUpdateInstaller(cachedApk)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                appUpdate = it.appUpdate.copy(
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    statusText = "Downloading ${release.tagName}..."
+                )
+            )
+        }
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val fileName = release.apkFileName ?: "LinuxThor-${release.tagName}-release.apk"
+            val result = AppUpdater.downloadApk(appContext, apkUrl, fileName) { fraction ->
+                _uiState.update {
+                    it.copy(
+                        appUpdate = it.appUpdate.copy(
+                            downloadProgress = fraction,
+                            statusText = "Downloading ${release.tagName}... ${(fraction * 100).toInt()}%"
+                        )
+                    )
+                }
+            }
+
+            result.fold(
+                onSuccess = { apkFile ->
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                isDownloading = false,
+                                downloadProgress = 1f,
+                                downloadedApkPath = apkFile.absolutePath,
+                                statusText = "Downloaded ${release.tagName}. Ready to install."
+                            )
+                        )
+                    }
+                    launchUpdateInstaller(apkFile)
+                },
+                onFailure = { err ->
+                    val msg = "Download failed: ${err.message ?: "error"}"
+                    _uiState.update {
+                        it.copy(
+                            appUpdate = it.appUpdate.copy(
+                                isDownloading = false,
+                                statusText = msg
+                            )
+                        )
+                    }
+                    postStatus(msg)
+                }
+            )
+        }
+    }
+
+    private fun launchUpdateInstaller(apkFile: File) {
+        when (AppUpdater.installApk(appContext, apkFile)) {
+            InstallLaunchOutcome.LAUNCHED_INSTALLER -> {
+                postStatus("Opening Android installer...")
+            }
+            InstallLaunchOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                val msg = "Allow 'Install unknown apps' for LinuxThor, then tap Install again"
+                _uiState.update { it.copy(appUpdate = it.appUpdate.copy(statusText = msg)) }
+                postStatus(msg)
+            }
+            InstallLaunchOutcome.FAILED -> {
+                val msg = "Could not start installer. Try opening GitHub Releases."
+                _uiState.update { it.copy(appUpdate = it.appUpdate.copy(statusText = msg)) }
+                postStatus(msg)
+            }
+        }
+    }
+
+    fun openGitHubReleases() {
+        triggerConfirmFeedback()
+        val url = _uiState.value.appUpdate.latestRelease?.htmlUrl ?: AppUpdater.GITHUB_RELEASES_URL
+        AppUpdater.openReleasesInBrowser(appContext, url)
+    }
+
     fun selectPod(pod: BottomPod) {
         triggerNavFeedback()
         _uiState.update {
@@ -524,7 +745,24 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
         when (val result = EmulatorLauncher.launch(appContext, game, emulator)) {
             is LaunchResult.Success -> {
+                val platform = PlatformRegistry.findById(game.platformId)
                 recordRecentGame(game.id)
+                requestArtwork(game)
+                _uiState.update {
+                    it.copy(
+                        activeGameSession = ActiveGameSession(
+                            game = game,
+                            emulatorName = emulator.displayName,
+                            platformShortName = platform?.shortName ?: game.platformId.uppercase(),
+                            platformAccentHex = platform?.accentColorHex ?: 0xFF38BDF8L,
+                            startedAtMs = System.currentTimeMillis()
+                        ),
+                        activeAppName = null,
+                        activeAppPackage = null,
+                        showBottomMenuDuringGame = false,
+                        oledBlackout = false
+                    )
+                }
                 postStatus(result.message)
             }
             is LaunchResult.Error -> postStatus(result.message)
@@ -534,6 +772,18 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun launchAndroidApp(packageName: String, label: String) {
         triggerConfirmFeedback()
         val ok = AppLauncher.launchApp(appContext, packageName)
+        if (ok) {
+            _uiState.update {
+                it.copy(
+                    activeGameSession = null,
+                    activeAppName = label,
+                    activeAppPackage = packageName,
+                    activeAppStartedAtMs = System.currentTimeMillis(),
+                    showBottomMenuDuringGame = false,
+                    oledBlackout = false
+                )
+            }
+        }
         postStatus(if (ok) "Opening $label..." else "Could not open $label")
     }
 
@@ -704,6 +954,11 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun setSingleScreenMode(enabled: Boolean) {
         triggerConfirmFeedback()
         updateSettings { it.copy(singleScreenMode = enabled) }
+    }
+
+    fun setNowPlayingBottomScreen(enabled: Boolean) {
+        triggerConfirmFeedback()
+        updateSettings { it.copy(nowPlayingBottomScreen = enabled) }
     }
 
     fun setClickSoundsEnabled(enabled: Boolean) {

@@ -197,4 +197,52 @@ class LinuxThorUnitTest {
             PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
         }
     }
+
+    @Test
+    fun thorUiState_nowPlayingActivatesOnlyWhenTopScreenIsPaused() {
+        val sampleGame = com.linuxthor.app.data.GameItem(
+            id = "snes::/roms/snes/Super Metroid.sfc",
+            platformId = "snes",
+            filePath = "/roms/snes/Super Metroid.sfc",
+            fileName = "Super Metroid.sfc",
+            cleanTitle = "Super Metroid",
+            fileSizeBytes = 3_145_728L
+        )
+        val session = com.linuxthor.app.state.ActiveGameSession(
+            game = sampleGame,
+            emulatorName = "RetroArch (Snes9x)",
+            platformShortName = "SNES",
+            platformAccentHex = 0xFFA855F7L
+        )
+
+        // While browsing launcher on top screen -> regular bottom menu
+        val inLauncher = com.linuxthor.app.state.ThorUiState(
+            topScreenResumed = true,
+            activeGameSession = session
+        )
+        assertEquals(false, inLauncher.shouldShowNowPlaying)
+
+        // When game launches and top screen pauses -> Now Playing companion activates
+        val inGame = inLauncher.copy(topScreenResumed = false)
+        assertTrue(inGame.shouldShowNowPlaying)
+
+        // If user taps "Menu" button during gameplay -> temporarily show bottom Pods menu
+        val menuOverride = inGame.copy(showBottomMenuDuringGame = true)
+        assertEquals(false, menuOverride.shouldShowNowPlaying)
+
+        // If user disables Now Playing in Settings -> keep bottom Pods menu
+        val disabled = inGame.copy(
+            settings = inGame.settings.copy(nowPlayingBottomScreen = false)
+        )
+        assertEquals(false, disabled.shouldShowNowPlaying)
+    }
+
+    @Test
+    fun appUpdater_comparesSemanticVersionsAccurately() {
+        assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.2.0", "1.1.0"))
+        assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.10.0", "1.2.0"))
+        assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2.0.0", "1.9.9"))
+        assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.2.0", "1.2.0"))
+        assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.1.0", "1.2.0"))
+    }
 }
