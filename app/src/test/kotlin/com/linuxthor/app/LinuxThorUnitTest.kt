@@ -63,6 +63,40 @@ class LinuxThorUnitTest {
     }
 
     @Test
+    fun romScanner_scansNestedSubfoldersAndSkipsIgnoredDirectories() {
+        val tempRoot = createTempDirectory("linuxthor_recursive_roms_test").toFile()
+        try {
+            val nesDir = File(tempRoot, "nes").apply { mkdirs() }
+            File(nesDir, "Super Mario Bros. (USA).zip").writeText("rom")
+
+            val hacksDir = File(nesDir, "Hacks").apply { mkdirs() }
+            File(hacksDir, "Castlevania - The Holy Relics.zip").writeText("rom")
+
+            val nestedDir = File(hacksDir, "Kaizo").apply { mkdirs() }
+            File(nestedDir, "Kaizo Mario.nes").writeText("rom")
+
+            // Ignored emulator/media and hidden directories must be skipped
+            val savedataDir = File(nesDir, "SAVEDATA").apply { mkdirs() }
+            File(savedataDir, "backup.zip").writeText("save")
+
+            val hiddenDir = File(nesDir, ".trash").apply { mkdirs() }
+            File(hiddenDir, "deleted.zip").writeText("trash")
+
+            File(nesDir, ".hidden_file.nes").writeText("hidden")
+
+            val result = RomScanner.scan(listOf(tempRoot.absolutePath))
+            val titles = result["nes"].orEmpty().map { it.cleanTitle }
+
+            assertEquals(
+                listOf("Castlevania - The Holy Relics", "Kaizo Mario", "Super Mario Bros."),
+                titles
+            )
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
     fun artworkRepository_buildsEncodedLibretroUrls() {
         val urls = ArtworkRepository.buildCandidateUrls(
             libretroSystemName = "Nintendo - Nintendo 64",

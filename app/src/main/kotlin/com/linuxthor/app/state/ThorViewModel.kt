@@ -67,7 +67,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.2",
+    val currentVersion: String = "1.2.3",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -111,6 +111,7 @@ data class ThorUiState(
     val artworkMap: Map<String, Bitmap> = emptyMap(),
     val telemetry: SystemTelemetry = SystemTelemetry(),
     val isScanning: Boolean = false,
+    val lastRescanSummary: String? = null,
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
     val topScreenResumed: Boolean = true,
@@ -365,7 +366,10 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         feedback.updateBgm(s.bgmEnabled, s.bgmFilePath)
     }
 
-    fun rescanLibrary() {
+    fun rescanLibrary(userTriggered: Boolean = false) {
+        if (userTriggered) {
+            triggerConfirmFeedback()
+        }
         viewModelScope.launch(Dispatchers.IO) {
             _uiState.update { it.copy(isScanning = true) }
             MameNameCatalog.ensureLoaded(appContext)
@@ -384,16 +388,24 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 PlatformRegistry.platforms.firstOrNull { !scanned[it.id].isNullOrEmpty() }?.id ?: currentPid
             }
 
+            val totalGames = scanned.values.sumOf { it.size }
+            val consoleCount = scanned.count { it.value.isNotEmpty() }
+            val summary = "Rescanned: $totalGames games across $consoleCount consoles"
+
             _uiState.update {
                 it.copy(
                     gamesByPlatform = scanned,
                     selectedPlatformId = bestPlatform,
                     selectedGameIndex = 0,
                     isScanning = false,
+                    lastRescanSummary = if (userTriggered) summary else it.lastRescanSummary,
                     hasStoragePermission = checkStoragePermission(),
                     customConfigPath = cfgPath,
                     customConfigVersion = it.customConfigVersion + 1
                 )
+            }
+            if (userTriggered) {
+                postStatus(summary)
             }
 
             // Preload cached boxart for immediate display

@@ -1351,7 +1351,7 @@ private fun LibraryTab(
             actions += { viewModel.startDownloadAllBoxart(onlyPlatformId = activePlatform.id) }
         }
     }
-    actions += { viewModel.rescanLibrary() }
+    actions += { if (!state.isScanning) viewModel.rescanLibrary(userTriggered = true) }
     actions += { onPickRomFolder() }
     actions += { onOpenHomeSettings() }
     actions += { viewModel.clearBoxartCache() }
@@ -1687,14 +1687,19 @@ private fun LibraryTab(
                 Button(
                     onClick = {
                         viewModel.setSettingsFocusIndex(rescanIdx)
-                        viewModel.rescanLibrary()
+                        viewModel.rescanLibrary(userTriggered = true)
                     },
+                    enabled = !state.isScanning,
                     colors = ButtonDefaults.buttonColors(containerColor = palette.accent, contentColor = Color.Black),
                     modifier = Modifier.fillMaxWidth()
                 ) {
                     Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(16.dp))
                     Spacer(modifier = Modifier.width(4.dp))
-                    Text("Rescan ROMs", fontWeight = FontWeight.Bold, fontSize = 12.sp)
+                    Text(
+                        if (state.isScanning) "Scanning..." else "Rescan ROMs",
+                        fontWeight = FontWeight.Bold,
+                        fontSize = 12.sp
+                    )
                 }
             }
             val addFolderIdx = cursor++
@@ -1715,6 +1720,16 @@ private fun LibraryTab(
                     Text("Add Folder", fontSize = 12.sp, color = palette.textPrimary)
                 }
             }
+        }
+
+        if (state.isScanning || state.lastRescanSummary != null) {
+            Text(
+                text = if (state.isScanning) "Scanning ROM folders..." else state.lastRescanSummary.orEmpty(),
+                style = MaterialTheme.typography.labelSmall,
+                color = if (state.isScanning) palette.accent else palette.success,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
