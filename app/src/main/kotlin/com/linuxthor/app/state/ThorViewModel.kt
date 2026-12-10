@@ -64,7 +64,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.0",
+    val currentVersion: String = "1.2.1",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -129,13 +129,25 @@ data class ThorUiState(
             return if (withGames.isNotEmpty()) withGames else PlatformRegistry.platforms.take(12)
         }
 
-    val topDesktopApps: List<InstalledAppInfo>
+    /**
+     * All installed apps ordered with pinned apps first so indices 0..4 match
+     * the Top 5 dock on the upper screen while allowing full grid navigation below.
+     */
+    val orderedDesktopApps: List<InstalledAppInfo>
         get() {
             val byPkg = installedApps.associateBy { it.packageName }
             val pinned = settings.pinnedAppPackages.mapNotNull { byPkg[it] }
-            return (pinned + installedApps.filter { it.packageName !in settings.pinnedAppPackages })
-                .take(5)
+            val pinnedSet = settings.pinnedAppPackages.toSet()
+            return pinned + installedApps.filter { it.packageName !in pinnedSet }
         }
+
+    val topDesktopApps: List<InstalledAppInfo>
+        get() = orderedDesktopApps.take(5)
+
+    val selectedDesktopApp: InstalledAppInfo?
+        get() = orderedDesktopApps.getOrNull(
+            selectedAppIndex.coerceIn(0, (orderedDesktopApps.size - 1).coerceAtLeast(0))
+        )
 
     val allGames: List<GameItem>
         get() = gamesByPlatform.values.flatten()
@@ -684,9 +696,9 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun moveSelection(delta: Int) {
         val state = _uiState.value
         if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
-            val count = state.topDesktopApps.size
-            if (count == 0) return
-            val next = (state.selectedAppIndex + delta + count) % count
+            val apps = state.orderedDesktopApps
+            if (apps.isEmpty()) return
+            val next = (state.selectedAppIndex + delta).coerceIn(0, apps.lastIndex)
             if (next != state.selectedAppIndex) triggerNavFeedback()
             _uiState.update { it.copy(selectedAppIndex = next) }
         } else {
@@ -728,7 +740,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun launchSelected() {
         val state = _uiState.value
         if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
-            val app = state.topDesktopApps.getOrNull(state.selectedAppIndex) ?: return
+            val app = state.selectedDesktopApp ?: return
             launchAndroidApp(app.packageName, app.label)
         } else {
             val game = state.selectedGame ?: return

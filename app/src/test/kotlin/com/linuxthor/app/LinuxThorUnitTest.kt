@@ -245,4 +245,31 @@ class LinuxThorUnitTest {
         assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.2.0", "1.2.0"))
         assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("v1.1.0", "1.2.0"))
     }
+
+    @Test
+    fun thorUiState_orderedDesktopAppsNavigatesBeyondTopFive() {
+        val apps = (1..8).map { i ->
+            com.linuxthor.app.data.InstalledAppInfo(
+                packageName = "com.example.app$i",
+                label = "App $i",
+                isPriority = false
+            )
+        }
+        val state = com.linuxthor.app.state.ThorUiState(
+            installedApps = apps,
+            settings = com.linuxthor.app.data.UserSettings(
+                pinnedAppPackages = listOf("com.example.app7", "com.example.app2")
+            ),
+            selectedAppIndex = 6
+        )
+
+        // Pinned apps appear first so indices 0..4 stay aligned with the Top 5 dock
+        assertEquals(8, state.orderedDesktopApps.size)
+        assertEquals("com.example.app7", state.orderedDesktopApps[0].packageName)
+        assertEquals("com.example.app2", state.orderedDesktopApps[1].packageName)
+        assertEquals(state.orderedDesktopApps.take(5), state.topDesktopApps)
+
+        // Selecting index 6 resolves to the 7th app in the full grid, not clamped to Top 5
+        assertEquals("com.example.app6", state.selectedDesktopApp?.packageName)
+    }
 }

@@ -773,7 +773,7 @@ private fun TopDesktopHomeView(
 ) {
     val palette = LocalLinuxPalette.current
     val topApps = state.topDesktopApps
-    val safeAppIdx = state.selectedAppIndex.coerceIn(0, (topApps.size - 1).coerceAtLeast(0))
+    val focusedApp = state.selectedDesktopApp
 
     val latestGame = state.settings.recentGameIds
         .firstOrNull()
@@ -835,7 +835,6 @@ private fun TopDesktopHomeView(
                     .padding(bottom = 2.dp),
                 horizontalAlignment = Alignment.CenterHorizontally
             ) {
-                val focusedApp = topApps.getOrNull(safeAppIdx)
                 if (focusedApp != null) {
                     Box(
                         modifier = Modifier
@@ -884,8 +883,8 @@ private fun TopDesktopHomeView(
                             }
                         }
 
-                        topApps.forEachIndexed { idx, app ->
-                            val selected = idx == safeAppIdx
+                        topApps.forEach { app ->
+                            val selected = app.packageName == focusedApp?.packageName
                             val iconBmp = state.appIconMap[app.packageName]
                             Box(
                                 modifier = Modifier
