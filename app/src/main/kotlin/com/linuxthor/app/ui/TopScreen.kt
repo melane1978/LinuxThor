@@ -224,7 +224,7 @@ fun TopScreen(
                     state.currentGames.isEmpty() -> {
                         EmptyLibraryView(
                             state = state,
-                            onRescan = { viewModel.rescanLibrary() },
+                            onRescan = { viewModel.rescanLibrary(userTriggered = true) },
                             onGrantStorage = onRequestStoragePermission
                         )
                     }
