@@ -272,4 +272,57 @@ class LinuxThorUnitTest {
         // Selecting index 6 resolves to the 7th app in the full grid, not clamped to Top 5
         assertEquals("com.example.app6", state.selectedDesktopApp?.packageName)
     }
+
+    @Test
+    fun thorUiState_emulatorListIncludesNewlyBoundPlatformWithoutRoms() {
+        val tempFallback = createTempDirectory("linuxthor_custom_fallback").toFile()
+        try {
+            val customEntry = com.linuxthor.app.data.CustomEmulatorConfig(
+                platformId = "ps3",
+                id = "custom_org_example_ps3emu",
+                displayName = "ExamplePS3 (Custom)",
+                packageName = "org.example.ps3emu"
+            )
+            // Persist via fallback directory even when external ROM root does not exist
+            val updated = com.linuxthor.app.data.CustomConfigRepository.addOrUpdateEmulator(
+                romRoots = emptyList(),
+                entry = customEntry,
+                fallbackDir = tempFallback
+            )
+            PlatformRegistry.applyCustomConfig(updated)
+
+            // User only has SNES ROMs, no PS3 ROMs yet
+            val snesGame = com.linuxthor.app.data.GameItem(
+                id = "snes::/roms/snes/Super Metroid.sfc",
+                platformId = "snes",
+                filePath = "/roms/snes/Super Metroid.sfc",
+                fileName = "Super Metroid.sfc",
+                cleanTitle = "Super Metroid",
+                fileSizeBytes = 1024L
+            )
+            val state = com.linuxthor.app.state.ThorUiState(
+                gamesByPlatform = mapOf("snes" to listOf(snesGame)),
+                settings = com.linuxthor.app.data.UserSettings(
+                    platformEmulatorOverrides = mapOf("ps3" to customEntry.id)
+                )
+            )
+
+            val emuPlatforms = state.emulatorListPlatforms()
+            assertTrue(emuPlatforms.any { it.id == "ps3" })
+            assertTrue(emuPlatforms.any { it.id == "snes" })
+            val ps3Spec = emuPlatforms.first { it.id == "ps3" }
+            assertTrue(ps3Spec.emulators.any { it.id == customEntry.id && it.isCustom })
+
+            // Reloading from fallback preserves the bound emulator
+            val reloaded = com.linuxthor.app.data.CustomConfigRepository.load(
+                romRoots = emptyList(),
+                fallbackDir = tempFallback
+            )
+            assertEquals(1, reloaded.customEmulators.size)
+            assertEquals(customEntry.id, reloaded.customEmulators.first().id)
+        } finally {
+            PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+            tempFallback.deleteRecursively()
+        }
+    }
 }

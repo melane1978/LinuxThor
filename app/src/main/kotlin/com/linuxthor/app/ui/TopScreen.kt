@@ -78,6 +78,7 @@ import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
 import com.linuxthor.app.data.PlatformRegistry
 import com.linuxthor.app.launcher.EmulatorLauncher
+import com.linuxthor.app.state.ControlScreen
 import com.linuxthor.app.state.ThorUiState
 import com.linuxthor.app.state.ThorViewModel
 import com.linuxthor.app.ui.theme.LocalLinuxPalette
@@ -112,11 +113,19 @@ fun TopScreen(
     val showCompactBottomInline = !state.secondaryDisplayConnected || state.settings.singleScreenMode
     val isDesktopHome = state.activePod == BottomPod.HOME ||
         (!showCompactBottomInline && state.activePod == BottomPod.SETTINGS)
+    val isTopFocused = !showCompactBottomInline && state.activeControlScreen == ControlScreen.TOP
 
     Box(
         modifier = Modifier
             .fillMaxSize()
             .background(palette.background)
+            .then(
+                if (isTopFocused) {
+                    Modifier.border(2.dp, palette.accent.copy(alpha = 0.72f))
+                } else {
+                    Modifier
+                }
+            )
     ) {
         // Wallpaper layer: custom wallpaper if picked, otherwise the bundled Tux LinuxThor wallpaper
         val wallpaperAlpha = if (isDesktopHome) 0.94f else 0.28f
@@ -989,10 +998,21 @@ private fun ControllerFooterBar(state: ThorUiState) {
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.SpaceBetween
     ) {
-        val hintText = if (state.activePod == BottomPod.HOME) {
-            "[A] Open App   [X] Games (${state.allGames.size})   [L1/R1] Consoles   [Select] Settings"
-        } else {
-            "[A] Play   [B] Desktop   [Y] Favorite   [L1/R1] Console   [Start] Game Menu"
+        val dualScreen = state.secondaryDisplayConnected && !state.settings.singleScreenMode
+        val bottomActive = dualScreen && state.activeControlScreen == ControlScreen.BOTTOM
+        val hintText = when {
+            bottomActive && state.activePod == BottomPod.SETTINGS ->
+                "[BOTTOM] [Stick/D-Pad] Navigate   [A] Select   [L1/R1] Section   [L2/R2] Tabs"
+            bottomActive && state.activePod == BottomPod.CONSOLES ->
+                "[BOTTOM] [Stick/D-Pad] Console   [A] Browse Games (Top)   [L2/R2] Tabs"
+            bottomActive && state.activePod == BottomPod.HOME ->
+                "[BOTTOM] [Stick/D-Pad] Apps   [A] Open   [Y] Pin Top 5   [L2/R2] Tabs"
+            bottomActive ->
+                "[BOTTOM] [Stick/D-Pad] Games   [A] Play   [Y] Favorite   [L2/R2] Tabs"
+            state.activePod == BottomPod.HOME ->
+                "[A] Open App   [X] Games (${state.allGames.size})   [L2/R2] Tabs   [Select] Settings"
+            else ->
+                "[A] Play   [B] Consoles/Home   [Y] Favorite   [L1/R1] Console   [Start] Menu"
         }
         Text(
             text = hintText,
