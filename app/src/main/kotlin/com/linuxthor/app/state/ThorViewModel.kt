@@ -78,7 +78,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.4",
+    val currentVersion: String = "1.2.5",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -148,6 +148,7 @@ data class ThorUiState(
     val oledBlackout: Boolean = false,
     val statusMessage: String? = null,
     val gameMenuTarget: GameItem? = null,
+    val corruptedRomTarget: GameItem? = null,
     val artworkSync: ArtworkSyncState = ArtworkSyncState(),
     val appUpdate: AppUpdateState = AppUpdateState(),
     val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
@@ -1159,7 +1160,59 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 }
                 postStatus(result.message)
             }
+            is LaunchResult.CorruptedFile -> {
+                _uiState.update { it.copy(corruptedRomTarget = game) }
+                postStatus(result.message)
+            }
             is LaunchResult.Error -> postStatus(result.message)
+        }
+    }
+
+    fun dismissCorruptedRomPrompt() {
+        _uiState.update { it.copy(corruptedRomTarget = null) }
+    }
+
+    /**
+     * Permanently deletes a confirmed corrupted/zero-filled ROM file and immediately
+     * removes it from the active library, favorites, and recent games lists.
+     */
+    fun deleteCorruptedRom(game: GameItem) {
+        triggerConfirmFeedback()
+        _uiState.update { it.copy(corruptedRomTarget = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = File(game.filePath)
+            val deleted = !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+            if (!deleted) {
+                postStatus("Could not delete ${game.fileName} (check storage permission)")
+                return@launch
+            }
+            updateSettings { s ->
+                s.copy(
+                    favoriteGameIds = s.favoriteGameIds - game.id,
+                    recentGameIds = s.recentGameIds.filterNot { it == game.id },
+                    hiddenGameIds = s.hiddenGameIds - game.id
+                )
+            }
+            _uiState.update { state ->
+                val updatedMap = state.gamesByPlatform.toMutableMap()
+                val remaining = updatedMap[game.platformId].orEmpty().filterNot { it.id == game.id }
+                if (remaining.isEmpty()) {
+                    updatedMap.remove(game.platformId)
+                } else {
+                    updatedMap[game.platformId] = remaining
+                }
+                val newPlatformGames = updatedMap[state.selectedPlatformId].orEmpty()
+                val clampedIndex = if (newPlatformGames.isEmpty()) {
+                    0
+                } else {
+                    state.selectedGameIndex.coerceIn(0, newPlatformGames.lastIndex)
+                }
+                state.copy(
+                    gamesByPlatform = updatedMap,
+                    selectedGameIndex = clampedIndex
+                )
+            }
+            postStatus("Deleted corrupted ROM: ${game.fileName}")
         }
     }
 

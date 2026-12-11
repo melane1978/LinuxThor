@@ -47,7 +47,9 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -289,7 +291,64 @@ fun TopScreen(
                 onDismiss = { viewModel.openGameMenu(null) }
             )
         }
+
+        // Corrupted/incomplete ROM delete confirmation dialog
+        state.corruptedRomTarget?.let { target ->
+            CorruptedRomDialog(
+                game = target,
+                onCancel = { viewModel.dismissCorruptedRomPrompt() },
+                onConfirmDelete = { viewModel.deleteCorruptedRom(target) }
+            )
+        }
     }
+}
+
+@Composable
+private fun CorruptedRomDialog(
+    game: GameItem,
+    onCancel: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = palette.surface,
+        titleContentColor = palette.danger,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = "Corrupted ROM Detected",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = "\"${game.cleanTitle}\" (${game.fileName}) appears to be empty or incomplete (zero-filled file).\n\nDo you want to remove this corrupted file from storage?",
+                style = MaterialTheme.typography.bodyMedium,
+                color = palette.textSecondary
+            )
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onCancel,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Text("Cancel", color = palette.textPrimary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.danger,
+                    contentColor = Color.White
+                )
+            ) {
+                Text("Remove File", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable

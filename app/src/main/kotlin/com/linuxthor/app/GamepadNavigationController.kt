@@ -71,8 +71,8 @@ class GamepadNavigationController {
             return true
         }
 
-        // While the per-game options dialog is open, let Compose handle navigation inside the dialog
-        if (state.gameMenuTarget != null) {
+        // While a modal dialog is open, let Compose handle navigation inside the dialog
+        if (state.gameMenuTarget != null || state.corruptedRomTarget != null) {
             return false
         }
 
@@ -260,6 +260,7 @@ class GamepadNavigationController {
             return
         }
         when {
+            state.corruptedRomTarget != null -> viewModel.dismissCorruptedRomPrompt()
             state.gameMenuTarget != null -> viewModel.openGameMenu(null)
             state.activePod == BottomPod.SEARCH && state.searchQuery.isNotEmpty() -> {
                 viewModel.updateSearchQuery("")
