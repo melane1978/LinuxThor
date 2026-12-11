@@ -1,6 +1,7 @@
 package com.linuxthor.app.launcher
 
 import android.app.ActivityOptions
+import android.content.ClipData
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -16,6 +17,7 @@ import java.io.File
 
 sealed class LaunchResult {
     data class Success(val message: String) : LaunchResult()
+    data class CorruptedFile(val message: String) : LaunchResult()
     data class Error(val message: String) : LaunchResult()
 }
 
@@ -46,34 +48,67 @@ object EmulatorLauncher {
         if (!romFile.exists()) {
             return LaunchResult.Error("ROM file not found: ${game.fileName}")
         }
+        if (looksCorruptedOrEmpty(romFile)) {
+            return LaunchResult.CorruptedFile("Corrupted/incomplete ROM: ${game.fileName}")
+        }
 
         val pkg = findInstalledPackage(context, option)
             ?: return LaunchResult.Error("${option.displayName} is not installed on this device.")
 
-        val safUri = buildExternalDocumentUri(romFile)
+        val canonicalFile = runCatching { romFile.canonicalFile }.getOrDefault(romFile)
+
+        // Always prefer our authorized FileProvider content:// URI for emulators that read
+        // ContentResolver streams directly (Azahar, melonDS, Dolphin, Cemu, PPSSPP).
         val contentUri = runCatching {
-            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", romFile)
+            FileProvider.getUriForFile(context, "${context.packageName}.fileprovider", canonicalFile)
         }.getOrNull()
+        val safTreeUri = buildExternalTreeDocumentUri(canonicalFile)
+        val safUri = safTreeUri ?: buildExternalDocumentUri(canonicalFile)
+        val preferredUri = contentUri ?: safUri
 
-        val primaryIntent = when (option.launchMode) {
-            EmulatorLaunchMode.RETROARCH -> buildRetroArchIntent(context, pkg, option, romFile)
-            EmulatorLaunchMode.AZAHAR -> buildAzaharIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.MELONDS -> buildMelonDsIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.DOLPHIN -> buildDolphinIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.PPSSPP -> buildPpssppIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.NETHERSX2 -> buildNetherSx2Intent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.CEMU -> buildGenericViewIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.GENERIC_VIEW -> buildGenericViewIntent(pkg, romFile, safUri ?: contentUri)
-            EmulatorLaunchMode.CUSTOM_INTENT -> buildCustomIntent(context, pkg, option, romFile, safUri ?: contentUri)
+        val candidateIntents = when (option.launchMode) {
+            EmulatorLaunchMode.RETROARCH -> listOf(
+                buildRetroArchIntent(context, pkg, option, canonicalFile)
+            )
+            EmulatorLaunchMode.AZAHAR -> listOf(
+                buildAzaharIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.MELONDS -> listOf(
+                buildMelonDsIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.DOLPHIN -> listOf(
+                buildDolphinIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.PPSSPP -> listOf(
+                buildPpssppIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.NETHERSX2 -> listOf(
+                // NetherSX2/AetherSX2 FileHelper.statFile() expects a DocumentsContract tree URI
+                // or canonical path (FileProvider's 1-column cursor triggers CursorWindow errors).
+                buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = false),
+                buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = true)
+            )
+            EmulatorLaunchMode.CEMU -> listOf(
+                buildCemuIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.GENERIC_VIEW -> listOf(
+                buildGenericViewIntent(pkg, canonicalFile, preferredUri)
+            )
+            EmulatorLaunchMode.CUSTOM_INTENT -> listOf(
+                buildCustomIntent(context, pkg, option, canonicalFile, preferredUri)
+            )
         }
 
-        // Try emulator-specific direct launch first
-        if (tryStartActivity(context, primaryIntent, pkg, contentUri)) {
-            return LaunchResult.Success("Launching ${game.cleanTitle} in ${option.displayName}")
+        // Try emulator-specific direct launch intents first
+        val grantUri = if (option.launchMode == EmulatorLaunchMode.NETHERSX2) null else contentUri
+        for (intent in candidateIntents) {
+            if (tryStartActivity(context, intent, pkg, grantUri)) {
+                return LaunchResult.Success("Launching ${game.cleanTitle} in ${option.displayName}")
+            }
         }
 
-        // Fallback 1: generic ACTION_VIEW with content:// URI targeting the emulator package
-        val fallbackView = buildGenericViewIntent(pkg, romFile, safUri ?: contentUri)
+        // Fallback 1: generic ACTION_VIEW with authorized FileProvider content:// URI
+        val fallbackView = buildGenericViewIntent(pkg, romFile, preferredUri)
         if (tryStartActivity(context, fallbackView, pkg, contentUri)) {
             return LaunchResult.Success("Launching ${game.cleanTitle} in ${option.displayName}")
         }
@@ -94,7 +129,7 @@ object EmulatorLauncher {
         romFile: File
     ): Intent {
         val coreName = option.retroArchCore ?: ""
-        val corePath = "/data/data/$pkg/cores/$coreName"
+        val corePath = "/data/user/0/$pkg/cores/$coreName"
         val externalStorage = Environment.getExternalStorageDirectory().absolutePath
         val configPath = "$externalStorage/Android/data/$pkg/files/retroarch.cfg"
 
@@ -106,7 +141,7 @@ object EmulatorLauncher {
             putExtra("ROM", romFile.absolutePath)
             putExtra("LIBRETRO", corePath)
             putExtra("CONFIGFILE", configPath)
-            putExtra("DATADIR", "/data/data/$pkg")
+            putExtra("DATADIR", "/data/user/0/$pkg")
             putExtra("SDCARD", externalStorage)
             putExtra("EXTERNAL", "$externalStorage/Android/data/$pkg/files")
             runCatching {
@@ -121,27 +156,28 @@ object EmulatorLauncher {
         val uri = targetUri ?: Uri.fromFile(romFile)
         return Intent(Intent.ACTION_VIEW).apply {
             component = ComponentName(pkg, "org.citra.citra_emu.activities.EmulationActivity")
-            data = uri
-            putExtra("SelectedGame", romFile.absolutePath)
+            setDataAndType(uri, "application/octet-stream")
+            putExtra("SelectedGame", uri.toString())
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
     private fun buildMelonDsIntent(pkg: String, romFile: File, targetUri: Uri?): Intent {
         val uri = targetUri ?: Uri.fromFile(romFile)
-        return Intent(Intent.ACTION_VIEW).apply {
+        return Intent("me.magnum.melonds.LAUNCH_ROM").apply {
             component = ComponentName(pkg, "me.magnum.melonds.ui.emulator.EmulatorActivity")
             data = uri
-            putExtra("PATH", romFile.absolutePath)
             putExtra("uri", uri.toString())
+            putExtra("PATH", romFile.absolutePath)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
     private fun buildDolphinIntent(pkg: String, romFile: File, targetUri: Uri?): Intent {
+        val uriStr = targetUri?.toString() ?: romFile.absolutePath
         return Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, "org.dolphinemu.dolphinemu.ui.main.MainActivity")
-            putExtra("AutoStartFile", targetUri?.toString() ?: romFile.absolutePath)
+            putExtra("AutoStartFile", uriStr)
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
@@ -150,24 +186,91 @@ object EmulatorLauncher {
         val uri = targetUri ?: Uri.fromFile(romFile)
         return Intent(Intent.ACTION_VIEW).apply {
             component = ComponentName(pkg, "org.ppsspp.ppsspp.PpssppActivity")
-            data = uri
-            putExtra("org.ppsspp.ppsspp.Shortcuts", romFile.absolutePath)
+            setDataAndType(uri, "*/*")
+            putExtra("org.ppsspp.ppsspp.Shortcuts", uri.toString())
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
-    private fun buildNetherSx2Intent(pkg: String, romFile: File, targetUri: Uri?): Intent {
+    private fun buildNetherSx2Intent(
+        pkg: String,
+        romFile: File,
+        targetUri: Uri?,
+        useMainActivity: Boolean
+    ): Intent {
+        val bootTarget = targetUri?.toString() ?: romFile.absolutePath
+        val activity = if (useMainActivity) {
+            "xyz.aethersx2.android.MainActivity"
+        } else {
+            "xyz.aethersx2.android.EmulationActivity"
+        }
         return Intent(Intent.ACTION_MAIN).apply {
-            component = ComponentName(pkg, "xyz.aethersx2.android.EmulationActivity")
-            putExtra("bootPath", romFile.absolutePath)
+            component = ComponentName(pkg, activity)
+            putExtra("bootPath", bootTarget)
             targetUri?.let { putExtra("bootUri", it.toString()) }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
         }
     }
 
+    private fun buildCemuIntent(pkg: String, romFile: File, targetUri: Uri?): Intent {
+        val uri = targetUri ?: Uri.fromFile(romFile)
+        return Intent(Intent.ACTION_VIEW).apply {
+            component = ComponentName(pkg, "info.cemu.cemu.emulation.EmulationActivity")
+            setDataAndType(uri, "*/*")
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        }
+    }
+
+    // Container/ROM formats that always carry a non-zero header in the first 16 bytes
+    // (deliberately excludes .iso/.bin/.cue which legitimately begin with 32 KB of zero padding)
+    private val headeredRomExtensions = setOf(
+        "zip", "7z", "rvz", "chd", "cso", "gcz", "pbp",
+        "nes", "z64", "v64", "n64", "gba", "3ds", "cci", "cia", "wua"
+    )
+
     /**
-     * Builds the Android ExternalStorageProvider SAF document URI expected by
-     * standalone emulators like Azahar, Dolphin, melonDS, and PPSSPP on Android 13+.
+     * Fast (<1ms) sanity check that catches 0-byte files or interrupted/zero-filled transfers
+     * so the user gets a clear error instead of a silent emulator crash.
+     */
+    fun looksCorruptedOrEmpty(file: File): Boolean {
+        if (!file.exists() || !file.isFile) return true
+        if (file.length() == 0L) return true
+        val ext = file.extension.lowercase()
+        if (ext !in headeredRomExtensions) return false
+        return runCatching {
+            val header = ByteArray(16)
+            val read = file.inputStream().use { it.read(header) }
+            read > 0 && header.take(read).all { it == 0.toByte() }
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Builds a SAF tree-scoped document URI (e.g. .../tree/primary%3ARoms/document/primary%3ARoms%2Fps2%2Fgame.chd)
+     * matching the folder permission style used by NetherSX2/AetherSX2 and DuckStation.
+     */
+    fun buildExternalTreeDocumentUri(file: File): Uri? {
+        val path = file.absolutePath
+        val (volume, relPath) = when {
+            path.startsWith("/storage/emulated/0/") -> "primary" to path.removePrefix("/storage/emulated/0/")
+            path.startsWith("/storage/") -> {
+                val rest = path.removePrefix("/storage/")
+                val slash = rest.indexOf('/')
+                if (slash <= 0) return null
+                rest.substring(0, slash) to rest.substring(slash + 1)
+            }
+            else -> return null
+        }
+        val topFolderEnd = relPath.indexOf('/')
+        if (topFolderEnd <= 0) return null
+        val treeId = "$volume:${relPath.substring(0, topFolderEnd)}"
+        val docId = "$volume:$relPath"
+        return Uri.parse(
+            "content://com.android.externalstorage.documents/tree/${Uri.encode(treeId)}/document/${Uri.encode(docId)}"
+        )
+    }
+
+    /**
+     * Fallback ExternalStorageProvider SAF document URI if FileProvider cannot wrap a file.
      */
     private fun buildExternalDocumentUri(file: File): Uri? {
         val path = file.absolutePath
@@ -247,6 +350,12 @@ object EmulatorLauncher {
                     contentUri,
                     Intent.FLAG_GRANT_READ_URI_PERMISSION
                 )
+                // Attach ClipData so Android propagates read URI permission even when the
+                // target emulator reads the URI from a String extra (e.g. AutoStartFile/bootPath/uri).
+                if (intent.clipData == null) {
+                    intent.clipData = ClipData.newRawUri("rom", contentUri)
+                }
+                intent.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
             // Always target the primary 6" top display even when launched via touch on the bottom screen
             val options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)

@@ -568,4 +568,23 @@ class LinuxThorUnitTest {
         val buckets = com.linuxthor.app.state.ThorViewModel.availableLetterIndices(sampleGames)
         assertEquals(listOf('#' to 0, 'C' to 2, 'S' to 4, 'Z' to 5), buckets)
     }
+
+    @Test
+    fun emulatorLauncher_detectsZeroedCorruptedRomsAndAllowsValidHeadersAndIso() {
+        val tempDir = createTempDirectory("linuxthor_rom_integrity_test").toFile()
+        try {
+            val zeroChd = File(tempDir, "broken.chd").apply { writeBytes(ByteArray(64)) }
+            val validChd = File(tempDir, "valid.chd").apply { writeBytes("MComprHD12345678".toByteArray()) }
+            val zeroIso = File(tempDir, "padded.iso").apply { writeBytes(ByteArray(64)) }
+            val emptyZip = File(tempDir, "empty.zip").apply { writeBytes(ByteArray(0)) }
+
+            assertTrue(com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(zeroChd))
+            assertTrue(com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(emptyZip))
+            assertEquals(false, com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(validChd))
+            // ISO9660 files legitimately begin with zero padding
+            assertEquals(false, com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(zeroIso))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
 }

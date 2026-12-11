@@ -43,7 +43,7 @@ object RomScanner {
         val found = candidates
             .filter { it.exists() && it.isDirectory && it.canRead() }
             .distinctBy { file -> runCatching { file.canonicalPath.lowercase() }.getOrElse { file.absolutePath.lowercase() } }
-            .map { it.absolutePath }
+            .map { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
 
         return if (found.isNotEmpty()) found else listOf("/storage/emulated/0/ROMs")
     }
