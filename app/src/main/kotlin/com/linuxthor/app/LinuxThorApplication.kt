@@ -9,5 +9,14 @@ import com.linuxthor.app.state.ThorViewModel
  * bottom display ([SecondaryActivity]) remain synchronized in real time.
  */
 class LinuxThorApplication : Application() {
-    val sharedViewModel: ThorViewModel by lazy { ThorViewModel(this) }
+    private val viewModelLazy = lazy { ThorViewModel(this) }
+    val sharedViewModel: ThorViewModel
+        get() = viewModelLazy.value
+
+    override fun onTrimMemory(level: Int) {
+        super.onTrimMemory(level)
+        if (viewModelLazy.isInitialized()) {
+            sharedViewModel.onTrimMemory(level)
+        }
+    }
 }

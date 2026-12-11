@@ -22,6 +22,7 @@ class GamepadNavigationController {
 
     private var lastAxisMoveMs: Long = 0L
     private var lastTriggerMoveMs: Long = 0L
+    private var lastRightStickJumpMs: Long = 0L
 
     private fun isBottomControlActive(state: ThorUiState): Boolean {
         return state.activeControlScreen == ControlScreen.BOTTOM &&
@@ -219,6 +220,29 @@ class GamepadNavigationController {
                     viewModel.moveSelection(stepVert)
                     lastAxisMoveMs = now
                     return true
+                }
+            }
+
+            // Right stick horizontal: instant A-Z letter quick-jump when browsing games
+            val browsingGames = !isBottomControlActive(state) &&
+                state.activePod != BottomPod.HOME &&
+                state.activePod != BottomPod.SETTINGS &&
+                state.currentGames.size >= 2
+            if (browsingGames && (now - lastRightStickJumpMs >= 220L)) {
+                val rAxisZ = event.getAxisValue(MotionEvent.AXIS_Z)
+                val rAxisRx = event.getAxisValue(MotionEvent.AXIS_RX)
+                val rightX = if (kotlin.math.abs(rAxisZ) >= kotlin.math.abs(rAxisRx)) rAxisZ else rAxisRx
+                when {
+                    rightX < -0.65f -> {
+                        viewModel.jumpToAdjacentLetter(-1)
+                        lastRightStickJumpMs = now
+                        return true
+                    }
+                    rightX > 0.65f -> {
+                        viewModel.jumpToAdjacentLetter(1)
+                        lastRightStickJumpMs = now
+                        return true
+                    }
                 }
             }
         }

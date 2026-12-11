@@ -37,6 +37,52 @@ object AppUpdater {
     const val GITHUB_REPO = "melane1978/LinuxThor"
     const val GITHUB_API_LATEST = "https://api.github.com/repos/$GITHUB_REPO/releases/latest"
     const val GITHUB_RELEASES_URL = "https://github.com/$GITHUB_REPO/releases"
+    private const val MAX_APK_SIZE_BYTES = 300L * 1024L * 1024L // 300 MB safety cap
+    private const val STALE_APK_MAX_AGE_MS = 24L * 60L * 60L * 1000L // 24 hours
+
+    private val allowedApkHosts = setOf(
+        "github.com",
+        "objects.githubusercontent.com",
+        "release-assets.githubusercontent.com",
+        "github-releases.githubusercontent.com"
+    )
+
+    /**
+     * Validates that a URL uses HTTPS (blocks cleartext http://, file://, javascript:, etc.).
+     */
+    fun isSafeHttpsUrl(url: String?): Boolean {
+        if (url.isNullOrBlank()) return false
+        return runCatching {
+            val parsed = URL(url.trim())
+            parsed.protocol.equals("https", ignoreCase = true) && parsed.host.isNotBlank()
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Validates that an APK download URL is HTTPS and hosted on a trusted GitHub release domain.
+     */
+    fun isTrustedApkDownloadUrl(url: String?): Boolean {
+        if (!isSafeHttpsUrl(url)) return false
+        return runCatching {
+            val host = URL(url!!.trim()).host.lowercase()
+            host in allowedApkHosts || host.endsWith(".githubusercontent.com")
+        }.getOrDefault(false)
+    }
+
+    /**
+     * Removes cached APK installer files older than 24 hours to reclaim internal storage.
+     */
+    fun cleanupStaleApks(context: Context, nowMs: Long = System.currentTimeMillis()) {
+        runCatching {
+            val dir = File(context.cacheDir, "updates")
+            if (!dir.exists() || !dir.isDirectory) return
+            dir.listFiles()?.forEach { file ->
+                if (file.isFile && (nowMs - file.lastModified()) > STALE_APK_MAX_AGE_MS) {
+                    file.delete()
+                }
+            }
+        }
+    }
 
     fun getInstalledVersion(context: Context): String {
         return runCatching {
@@ -136,6 +182,9 @@ object AppUpdater {
         onProgress: (Float) -> Unit
     ): Result<File> {
         return runCatching {
+            if (!isTrustedApkDownloadUrl(url)) {
+                error("Blocked untrusted APK URL")
+            }
             val dir = File(context.cacheDir, "updates").apply { mkdirs() }
             // Clean previous cached APKs to keep storage lean
             dir.listFiles()?.forEach { old -> runCatching { old.delete() } }
@@ -154,7 +203,14 @@ object AppUpdater {
                 if (code !in 200..299) {
                     error("Download failed (HTTP $code)")
                 }
+                // Verify final destination after redirects is still HTTPS
+                if (!isSafeHttpsUrl(conn.url?.toString())) {
+                    error("Blocked insecure redirect")
+                }
                 val totalBytes = conn.contentLengthLong
+                if (totalBytes > MAX_APK_SIZE_BYTES) {
+                    error("APK exceeds maximum allowed size")
+                }
                 var downloadedBytes = 0L
                 val buffer = ByteArray(16 * 1024)
 
@@ -163,8 +219,11 @@ object AppUpdater {
                         while (true) {
                             val read = input.read(buffer)
                             if (read <= 0) break
-                            output.write(buffer, 0, read)
                             downloadedBytes += read
+                            if (downloadedBytes > MAX_APK_SIZE_BYTES) {
+                                error("APK exceeds maximum allowed size")
+                            }
+                            output.write(buffer, 0, read)
                             if (totalBytes > 0L) {
                                 onProgress((downloadedBytes.toFloat() / totalBytes.toFloat()).coerceIn(0f, 1f))
                             }
@@ -176,6 +235,9 @@ object AppUpdater {
                     error("Downloaded APK file is empty")
                 }
                 outFile
+            } catch (e: Throwable) {
+                runCatching { outFile.delete() }
+                throw e
             } finally {
                 conn.disconnect()
             }
@@ -212,7 +274,8 @@ object AppUpdater {
     }
 
     fun openReleasesInBrowser(context: Context, url: String = GITHUB_RELEASES_URL) {
-        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url)).apply {
+        if (!isSafeHttpsUrl(url)) return
+        val intent = Intent(Intent.ACTION_VIEW, Uri.parse(url.trim())).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
         }
         startOnTopDisplay(context, intent)
