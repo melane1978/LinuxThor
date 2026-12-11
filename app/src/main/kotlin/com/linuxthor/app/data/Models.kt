@@ -59,7 +59,11 @@ data class EmulatorOption(
     val romExtraKey: String? = null,
     val uriExtraKey: String? = null,
     val extraParams: Map<String, String> = emptyMap(),
-    val isCustom: Boolean = false
+    val isCustom: Boolean = false,
+    val isRecommended: Boolean = false,
+    val recommendationReason: String? = null,
+    val downloadUrl: String? = null,
+    val githubRepo: String? = null
 )
 
 enum class EmulatorLaunchMode {
@@ -87,8 +91,44 @@ data class PlatformSpec(
     val libretroSystemName: String,
     val isDualScreen: Boolean = false,
     val requiresBiosHint: String? = null,
+    val emuGenWikiSlug: String? = null,
     val emulators: List<EmulatorOption>
-)
+) {
+    /**
+     * Returns the curated recommended emulator for this platform, falling back to the first built-in option.
+     */
+    fun recommendedEmulator(): EmulatorOption? =
+        emulators.firstOrNull { it.isRecommended }
+            ?: emulators.firstOrNull { !it.isCustom }
+            ?: emulators.firstOrNull()
+
+    /**
+     * Picks the best installed emulator for this platform, preferring the recommended option when installed.
+     */
+    fun bestInstalledEmulator(isInstalled: (EmulatorOption) -> Boolean): EmulatorOption? {
+        val recommended = recommendedEmulator()
+        if (recommended != null && isInstalled(recommended)) return recommended
+        return emulators.firstOrNull(isInstalled)
+    }
+
+    /**
+     * Direct EmuGen Wiki page for this platform's emulators.
+     */
+    fun emuGenWikiUrl(): String =
+        if (!emuGenWikiSlug.isNullOrBlank()) {
+            "https://emulation.gametechwiki.com/index.php/$emuGenWikiSlug"
+        } else {
+            "https://emulation.gametechwiki.com/index.php/Main_Page"
+        }
+
+    /**
+     * Top r/EmulationOnAndroid threads from the past year for this platform.
+     */
+    fun redditSearchUrl(): String {
+        val encoded = java.net.URLEncoder.encode("best $shortName emulator", "UTF-8")
+        return "https://www.reddit.com/r/EmulationOnAndroid/search/?q=$encoded&restrict_sr=1&sort=top&t=year"
+    }
+}
 
 /**
  * A discovered ROM file belonging to a platform.

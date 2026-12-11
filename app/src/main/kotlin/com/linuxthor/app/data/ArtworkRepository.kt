@@ -232,6 +232,13 @@ class ArtworkRepository(context: Context) {
         missedKeys.clear()
     }
 
+    /**
+     * Releases decoded bitmaps from RAM while keeping cached PNG files on disk.
+     */
+    fun clearMemoryCache() {
+        memoryCache.clear()
+    }
+
     fun clearCache() {
         memoryCache.clear()
         missedKeys.clear()

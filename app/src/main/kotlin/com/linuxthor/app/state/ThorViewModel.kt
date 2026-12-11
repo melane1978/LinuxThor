@@ -1,8 +1,16 @@
 package com.linuxthor.app.state
 
 import android.app.Application
+import android.content.BroadcastReceiver
+import android.content.ComponentCallbacks2
+import android.content.Context
+import android.content.Intent
+import android.content.IntentFilter
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.os.Environment
+import android.os.PowerManager
+import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.linuxthor.app.data.ArtworkRepository
@@ -10,7 +18,10 @@ import com.linuxthor.app.data.ArtworkSyncOutcome
 import com.linuxthor.app.data.BottomPod
 import com.linuxthor.app.data.CustomConfigRepository
 import com.linuxthor.app.data.CustomEmulatorConfig
+import com.linuxthor.app.data.EmulatorAdvisorCache
+import com.linuxthor.app.data.EmulatorAdvisorRepository
 import com.linuxthor.app.data.EmulatorOption
+import com.linuxthor.app.data.GitHubReleaseSnapshot
 import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
 import com.linuxthor.app.data.InstalledAppInfo
@@ -67,7 +78,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.3",
+    val currentVersion: String = "1.2.4",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -75,6 +86,15 @@ data class AppUpdateState(
     val updateAvailable: Boolean = false,
     val downloadedApkPath: String? = null,
     val statusText: String = "Checks GitHub Releases (melane1978/LinuxThor)"
+)
+
+data class EmulatorAdvisorState(
+    val isChecking: Boolean = false,
+    val statusText: String? = null,
+    val cache: EmulatorAdvisorCache = EmulatorAdvisorCache(),
+    val downloadingEmulatorId: String? = null,
+    val downloadingEmulatorName: String? = null,
+    val downloadProgress: Float = 0f
 )
 
 data class ActiveGameSession(
@@ -107,11 +127,16 @@ data class ThorUiState(
     val selectedAppIndex: Int = 0,
     val searchQuery: String = "",
     val installedApps: List<InstalledAppInfo> = emptyList(),
+    val installedPackagesVersion: Int = 0,
     val appIconMap: Map<String, Bitmap> = emptyMap(),
     val artworkMap: Map<String, Bitmap> = emptyMap(),
+    val wallpaperBitmap: Bitmap? = null,
     val telemetry: SystemTelemetry = SystemTelemetry(),
     val isScanning: Boolean = false,
     val lastRescanSummary: String? = null,
+    val lastAutoSelectSummary: String? = null,
+    val lastBackupSummary: String? = null,
+    val emulatorAdvisor: EmulatorAdvisorState = EmulatorAdvisorState(),
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
     val topScreenResumed: Boolean = true,
@@ -241,19 +266,135 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     @Volatile
     private var settingsItemCount: Int = 0
 
+    // Live receiver so newly installed, updated, or removed Android apps appear immediately
+    private val packageChangeReceiver = object : BroadcastReceiver() {
+        override fun onReceive(context: Context?, intent: Intent?) {
+            val action = intent?.action ?: return
+            if (action == Intent.ACTION_PACKAGE_ADDED ||
+                action == Intent.ACTION_PACKAGE_REMOVED ||
+                action == Intent.ACTION_PACKAGE_REPLACED ||
+                action == Intent.ACTION_PACKAGE_CHANGED
+            ) {
+                loadInstalledApps()
+            }
+        }
+    }
+
     init {
+        registerPackageChangeReceiver()
         refreshAll()
+        loadWallpaperAsync(_uiState.value.settings.customWallpaperPath)
+        loadCachedEmulatorAdvisor()
+        viewModelScope.launch(Dispatchers.IO) {
+            AppUpdater.cleanupStaleApks(appContext)
+        }
         startTelemetryLoop()
     }
 
-    private fun startTelemetryLoop() {
-        viewModelScope.launch(Dispatchers.Default) {
-            while (isActive) {
-                val info = SystemInfoProvider.read(appContext)
-                _uiState.update { it.copy(telemetry = info) }
-                delay(5000L)
+    private fun registerPackageChangeReceiver() {
+        val filter = IntentFilter().apply {
+            addAction(Intent.ACTION_PACKAGE_ADDED)
+            addAction(Intent.ACTION_PACKAGE_REMOVED)
+            addAction(Intent.ACTION_PACKAGE_REPLACED)
+            addAction(Intent.ACTION_PACKAGE_CHANGED)
+            addDataScheme("package")
+        }
+        runCatching {
+            ContextCompat.registerReceiver(
+                appContext,
+                packageChangeReceiver,
+                filter,
+                ContextCompat.RECEIVER_EXPORTED
+            )
+        }
+    }
+
+    private fun loadCachedEmulatorAdvisor() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val cached = EmulatorAdvisorRepository.loadCache(appContext.cacheDir)
+            if (cached.picksByPlatform.isNotEmpty() || cached.releasesByRepo.isNotEmpty()) {
+                val summary = buildString {
+                    if (cached.feedUpdated.isNotBlank()) append("Community picks (${cached.feedUpdated})")
+                    if (cached.releasesByRepo.isNotEmpty()) {
+                        if (isNotEmpty()) append(" • ")
+                        append("${cached.releasesByRepo.size} GitHub releases cached")
+                    }
+                }.ifBlank { null }
+                _uiState.update {
+                    it.copy(emulatorAdvisor = it.emulatorAdvisor.copy(cache = cached, statusText = summary))
+                }
             }
         }
+    }
+
+    /**
+     * Polls device telemetry with adaptive intervals to save battery:
+     * - Skips polling while the device screen is off or OLED blackout is active.
+     * - Polls every 5s when actively in the launcher UI, and every 30s when in a game.
+     */
+    private fun startTelemetryLoop() {
+        viewModelScope.launch(Dispatchers.Default) {
+            val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+            while (isActive) {
+                val state = _uiState.value
+                val isInteractive = runCatching { powerManager?.isInteractive ?: true }.getOrDefault(true)
+                if (isInteractive && !state.oledBlackout) {
+                    val info = SystemInfoProvider.read(appContext)
+                    _uiState.update { it.copy(telemetry = info) }
+                }
+                val intervalMs = when {
+                    !isInteractive || state.oledBlackout -> 30_000L
+                    !state.topScreenResumed -> 30_000L
+                    else -> 5_000L
+                }
+                delay(intervalMs)
+            }
+        }
+    }
+
+    /**
+     * Releases transient RAM caches when Android signals memory pressure (e.g., while running heavy emulators).
+     */
+    fun onTrimMemory(level: Int) {
+        if (level >= ComponentCallbacks2.TRIM_MEMORY_RUNNING_LOW ||
+            level >= ComponentCallbacks2.TRIM_MEMORY_BACKGROUND
+        ) {
+            artworkRepo.clearMemoryCache()
+            _uiState.update { it.copy(artworkMap = emptyMap()) }
+        }
+    }
+
+    /**
+     * Decodes any custom wallpaper once on a background thread, downsampled to fit the 1080p display.
+     */
+    private fun loadWallpaperAsync(path: String?) {
+        if (path.isNullOrBlank()) {
+            _uiState.update { it.copy(wallpaperBitmap = null) }
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = File(path)
+            val decoded = if (file.exists() && file.isFile) {
+                decodeDownsampledBitmap(file, maxDimension = 1920)
+            } else {
+                null
+            }
+            _uiState.update { it.copy(wallpaperBitmap = decoded) }
+        }
+    }
+
+    private fun decodeDownsampledBitmap(file: File, maxDimension: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            var sampleSize = 1
+            while (bounds.outWidth / sampleSize > maxDimension || bounds.outHeight / sampleSize > maxDimension) {
+                sampleSize *= 2
+            }
+            val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+            BitmapFactory.decodeFile(file.absolutePath, opts)
+        }.getOrNull()
     }
 
     fun checkStoragePermission(): Boolean {
@@ -273,6 +414,12 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (granted && !prev) {
             rescanLibrary()
+        }
+        // Always sync installed apps & refresh telemetry immediately on return
+        loadInstalledApps()
+        viewModelScope.launch(Dispatchers.Default) {
+            val info = SystemInfoProvider.read(appContext)
+            _uiState.update { it.copy(telemetry = info) }
         }
         val s = _uiState.value.settings
         feedback.resumeBgm(s.bgmEnabled, s.bgmFilePath)
@@ -416,15 +563,28 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun loadInstalledApps() {
         viewModelScope.launch(Dispatchers.IO) {
-            val pinned = _uiState.value.settings.pinnedAppPackages
+            val currentState = _uiState.value
+            val pinned = currentState.settings.pinnedAppPackages
             val apps = AppLauncher.loadInstalledApps(appContext, pinned)
-            val icons = HashMap<String, Bitmap>()
+            val existingIcons = currentState.appIconMap
+            val icons = HashMap<String, Bitmap>(apps.size)
             apps.forEach { app ->
-                AppLauncher.loadAppIconBitmap(appContext, app.packageName, 128)?.let { bmp ->
-                    icons[app.packageName] = bmp
+                val cached = existingIcons[app.packageName]
+                if (cached != null && !cached.isRecycled) {
+                    icons[app.packageName] = cached
+                } else {
+                    AppLauncher.loadAppIconBitmap(appContext, app.packageName, 128)?.let { bmp ->
+                        icons[app.packageName] = bmp
+                    }
                 }
             }
-            _uiState.update { it.copy(installedApps = apps, appIconMap = icons) }
+            _uiState.update {
+                it.copy(
+                    installedApps = apps,
+                    installedPackagesVersion = it.installedPackagesVersion + 1,
+                    appIconMap = icons
+                )
+            }
         }
     }
 
@@ -825,6 +985,37 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    /**
+     * Jumps directly to the first game starting with the requested A-Z (or '#') bucket.
+     */
+    fun jumpToLetter(letter: Char) {
+        val games = _uiState.value.currentGames
+        if (games.isEmpty()) return
+        val target = availableLetterIndices(games).firstOrNull { it.first == letter } ?: return
+        selectGameIndex(target.second)
+        postStatus("Jump: ${target.first}")
+    }
+
+    /**
+     * Jumps to the next (+1) or previous (-1) letter bucket in the active game list.
+     */
+    fun jumpToAdjacentLetter(delta: Int) {
+        val state = _uiState.value
+        val games = state.currentGames
+        if (games.size < 2) return
+        val buckets = availableLetterIndices(games)
+        if (buckets.size < 2) return
+
+        val currentGame = games.getOrNull(state.selectedGameIndex) ?: games.first()
+        val currentLetter = letterBucketFor(currentGame.cleanTitle)
+        val currentBucketIdx = buckets.indexOfFirst { it.first == currentLetter }.coerceAtLeast(0)
+        val nextBucketIdx = (currentBucketIdx + delta).mod(buckets.size)
+        val target = buckets[nextBucketIdx]
+
+        selectGameIndex(target.second)
+        postStatus("Jump: ${target.first}")
+    }
+
     fun moveSelection(delta: Int) {
         val state = _uiState.value
         val bottomActive = state.activeControlScreen == ControlScreen.BOTTOM &&
@@ -889,15 +1080,17 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     fun resolveEmulatorForGame(game: GameItem): EmulatorOption? {
-        val platform = PlatformRegistry.findById(game.platformId) ?: return null
+        val basePlatform = PlatformRegistry.findById(game.platformId) ?: return null
+        val onlinePick = _uiState.value.emulatorAdvisor.cache.picksByPlatform[basePlatform.id.lowercase()]
+        val platform = EmulatorAdvisorRepository.mergeCommunityPick(basePlatform, onlinePick)
         val settings = _uiState.value.settings
         val overrideId = settings.gameEmulatorOverrides[game.id]
             ?: settings.platformEmulatorOverrides[game.platformId]
         if (overrideId != null) {
             platform.emulators.firstOrNull { it.id == overrideId }?.let { return it }
         }
-        // Prefer the first installed emulator, falling back to the primary default
-        return platform.emulators.firstOrNull { EmulatorLauncher.findInstalledPackage(appContext, it) != null }
+        // Prefer the curated recommended installed emulator, falling back to any installed or primary default
+        return platform.bestInstalledEmulator { EmulatorLauncher.findInstalledPackage(appContext, it) != null }
             ?: platform.emulators.firstOrNull()
     }
 
@@ -1022,6 +1215,239 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to emulatorId))
         }
         postStatus("Updated emulator for $platformId")
+    }
+
+    /**
+     * Automatically selects the highest-priority installed emulator for every active platform
+     * (platforms with ROMs or custom emulator bindings), preferring each platform's curated
+     * AYN Thor recommendation whenever installed.
+     */
+    fun autoSelectBestEmulators() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val allPlatforms = PlatformRegistry.platforms
+            val state = _uiState.value
+            val visibleIds = state.visiblePlatforms.map { it.id }.toSet()
+            val targetPlatforms = allPlatforms.filter { spec ->
+                spec.id in visibleIds || spec.emulators.any { it.isCustom }
+            }.ifEmpty { allPlatforms.take(12) }
+
+            val cachedPicks = state.emulatorAdvisor.cache.picksByPlatform
+            val newOverrides = mutableMapOf<String, String>()
+            targetPlatforms.forEach { rawSpec ->
+                val spec = EmulatorAdvisorRepository.mergeCommunityPick(
+                    rawSpec,
+                    cachedPicks[rawSpec.id.lowercase()]
+                )
+                val onlineRecId = cachedPicks[spec.id.lowercase()]?.recommendedId?.takeIf { it.isNotBlank() }
+                val onlineRec = onlineRecId?.let { id -> spec.emulators.firstOrNull { it.id == id } }
+                val best = if (onlineRec != null && EmulatorLauncher.findInstalledPackage(appContext, onlineRec) != null) {
+                    onlineRec
+                } else {
+                    spec.bestInstalledEmulator { emu ->
+                        EmulatorLauncher.findInstalledPackage(appContext, emu) != null
+                    }
+                }
+                if (best != null) {
+                    newOverrides[spec.id] = best.id
+                }
+            }
+
+            updateSettings { s ->
+                s.copy(platformEmulatorOverrides = newOverrides)
+            }
+
+            val configuredCount = targetPlatforms.count { it.id in newOverrides }
+            val missingTopCount = targetPlatforms.count { spec ->
+                val rec = spec.recommendedEmulator()
+                rec != null && EmulatorLauncher.findInstalledPackage(appContext, rec) == null
+            }
+
+            val summary = when {
+                configuredCount == 0 -> "No recommended emulators installed yet"
+                missingTopCount > 0 ->
+                    "Auto-selected best for $configuredCount consoles ($missingTopCount missing top pick)"
+                else -> "Auto-selected best for all $configuredCount consoles"
+            }
+
+            _uiState.update { it.copy(lastAutoSelectSummary = summary) }
+            postStatus(summary)
+        }
+    }
+
+    /**
+     * Fetches the latest online community recommendations (docs/emulator_picks.json on GitHub)
+     * and checks live GitHub release tags/dates for standalone emulators on active platforms.
+     */
+    fun checkOnlineEmulatorPicks() {
+        if (_uiState.value.emulatorAdvisor.isChecking) return
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            _uiState.update {
+                it.copy(
+                    emulatorAdvisor = it.emulatorAdvisor.copy(
+                        isChecking = true,
+                        statusText = "Checking community picks & GitHub releases..."
+                    )
+                )
+            }
+
+            val allPlatforms = PlatformRegistry.platforms
+            val targetPlatforms = _uiState.value.emulatorListPlatforms(allPlatforms)
+            val result = EmulatorAdvisorRepository.refreshOnline(
+                cacheDir = appContext.cacheDir,
+                platforms = targetPlatforms,
+                forceRefresh = true
+            )
+
+            val summary = when {
+                result.communitySynced && result.githubSyncedCount > 0 ->
+                    "Online check OK: community picks (${result.cache.feedUpdated.ifBlank { "latest" }}) + ${result.githubSyncedCount} live GitHub releases"
+                result.githubSyncedCount > 0 ->
+                    "Live check OK: ${result.githubSyncedCount} GitHub releases updated" +
+                        if (result.rateLimited) " (API limit reached)" else ""
+                result.communitySynced ->
+                    "Synced community picks (${result.cache.feedUpdated.ifBlank { "latest" }})" +
+                        if (result.rateLimited) " • GitHub API rate-limited" else ""
+                result.rateLimited -> "GitHub API rate limit reached — showing cached/built-in picks"
+                else -> "Offline or unreachable — showing cached/built-in recommendations"
+            }
+
+            _uiState.update {
+                it.copy(
+                    emulatorAdvisor = EmulatorAdvisorState(
+                        isChecking = false,
+                        statusText = summary,
+                        cache = result.cache
+                    )
+                )
+            }
+            postStatus(summary)
+        }
+    }
+
+    /**
+     * Downloads and installs/updates an emulator APK directly from GitHub Releases when a direct
+     * Android APK asset is available, or falls back to opening the download page on the top screen.
+     */
+    fun installOrUpdateEmulator(
+        emulator: EmulatorOption,
+        release: GitHubReleaseSnapshot? = null,
+        overrideUrl: String? = null
+    ) {
+        val apkUrl = release?.apkUrl?.takeIf { it.isNotBlank() }
+        val fallbackUrl = overrideUrl?.takeIf { it.isNotBlank() }
+            ?: release?.htmlUrl?.takeIf { it.isNotBlank() }
+            ?: emulator.downloadUrl?.takeIf { it.isNotBlank() }
+
+        if (apkUrl == null) {
+            if (fallbackUrl != null) {
+                openEmulatorDownload(emulator, fallbackUrl)
+            }
+            return
+        }
+
+        if (_uiState.value.emulatorAdvisor.downloadingEmulatorId != null) return
+        triggerConfirmFeedback()
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val label = emulator.displayName
+            val fileName = release.apkFileName?.takeIf { it.isNotBlank() }
+                ?: "${emulator.id}-${release.latestTag}.apk"
+
+            _uiState.update {
+                it.copy(
+                    emulatorAdvisor = it.emulatorAdvisor.copy(
+                        downloadingEmulatorId = emulator.id,
+                        downloadingEmulatorName = label,
+                        downloadProgress = 0f,
+                        statusText = "Downloading $label (${release.latestTag})..."
+                    )
+                )
+            }
+
+            val dlResult = AppUpdater.downloadApk(appContext, apkUrl, fileName) { progress ->
+                _uiState.update {
+                    it.copy(
+                        emulatorAdvisor = it.emulatorAdvisor.copy(
+                            downloadProgress = progress,
+                            statusText = "Downloading $label... ${(progress * 100).toInt()}%"
+                        )
+                    )
+                }
+            }
+
+            dlResult.onSuccess { apkFile ->
+                val outcome = AppUpdater.installApk(appContext, apkFile)
+                val msg = when (outcome) {
+                    InstallLaunchOutcome.LAUNCHED_INSTALLER ->
+                        "Installer opened for $label (${release.latestTag})"
+                    InstallLaunchOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION ->
+                        "Allow 'Install unknown apps' for LinuxThor, then tap again"
+                    InstallLaunchOutcome.FAILED -> {
+                        if (fallbackUrl != null) AppUpdater.openReleasesInBrowser(appContext, fallbackUrl)
+                        "Opened download page for $label"
+                    }
+                }
+                _uiState.update {
+                    it.copy(
+                        emulatorAdvisor = it.emulatorAdvisor.copy(
+                            downloadingEmulatorId = null,
+                            downloadingEmulatorName = null,
+                            downloadProgress = 0f,
+                            statusText = msg
+                        )
+                    )
+                }
+                postStatus(msg)
+            }.onFailure { err ->
+                if (fallbackUrl != null) {
+                    AppUpdater.openReleasesInBrowser(appContext, fallbackUrl)
+                }
+                val msg = "APK download failed (${err.message ?: "error"}) — opened release page"
+                _uiState.update {
+                    it.copy(
+                        emulatorAdvisor = it.emulatorAdvisor.copy(
+                            downloadingEmulatorId = null,
+                            downloadingEmulatorName = null,
+                            downloadProgress = 0f,
+                            statusText = msg
+                        )
+                    )
+                }
+                postStatus(msg)
+            }
+        }
+    }
+
+    /**
+     * Opens an emulator's official download/releases page on the primary top display.
+     */
+    fun openEmulatorDownload(emulator: EmulatorOption, overrideUrl: String? = null) {
+        val url = overrideUrl?.takeIf { it.isNotBlank() }
+            ?: emulator.downloadUrl?.takeIf { it.isNotBlank() }
+            ?: return
+        triggerConfirmFeedback()
+        AppUpdater.openReleasesInBrowser(appContext, url)
+        postStatus("Opening download for ${emulator.displayName}")
+    }
+
+    /**
+     * Opens the EmuGen Wiki page for a platform on the primary top display.
+     */
+    fun openPlatformWiki(spec: PlatformSpec) {
+        triggerConfirmFeedback()
+        AppUpdater.openReleasesInBrowser(appContext, spec.emuGenWikiUrl())
+        postStatus("Opening EmuGen Wiki for ${spec.shortName}")
+    }
+
+    /**
+     * Opens recent top r/EmulationOnAndroid recommendation threads for a platform on the primary top display.
+     */
+    fun openPlatformReddit(spec: PlatformSpec) {
+        triggerConfirmFeedback()
+        AppUpdater.openReleasesInBrowser(appContext, spec.redditSearchUrl())
+        postStatus("Opening r/EmulationOnAndroid for ${spec.shortName}")
     }
 
     /**
@@ -1196,7 +1622,64 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun setCustomWallpaperPath(path: String?) {
         updateSettings { it.copy(customWallpaperPath = path) }
+        loadWallpaperAsync(path)
         postStatus(if (path != null) "Custom wallpaper applied" else "Wallpaper cleared (OLED black)")
+    }
+
+    /**
+     * Exports settings, favorites, pinned apps, and emulator overrides to <ROMs>/linuxthor_backup.json.
+     */
+    fun backupSettingsToStorage() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = _uiState.value.settings
+            val roots = settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val target = SettingsStore.resolveBackupTargetFile(roots, appContext.filesDir)
+            val result = SettingsStore.exportSettingsToFile(settings, target)
+            val msg = result.fold(
+                onSuccess = { file -> "Backup saved: ${file.absolutePath}" },
+                onFailure = { err -> "Backup failed: ${err.message ?: "unknown error"}" }
+            )
+            _uiState.update { it.copy(lastBackupSummary = msg) }
+            postStatus(msg)
+        }
+    }
+
+    /**
+     * Restores settings, favorites, pinned apps, and emulator overrides from <ROMs>/linuxthor_backup.json.
+     */
+    fun restoreSettingsFromStorage() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val currentSettings = _uiState.value.settings
+            val roots = currentSettings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val backupFile = SettingsStore.findExistingBackupFile(roots, appContext.filesDir)
+            if (backupFile == null) {
+                val msg = "No ${SettingsStore.BACKUP_FILE_NAME} found in ROM folders"
+                _uiState.update { it.copy(lastBackupSummary = msg) }
+                postStatus(msg)
+                return@launch
+            }
+            val result = SettingsStore.importSettingsFromFile(backupFile)
+            result.onSuccess { restored ->
+                settingsStore.save(restored)
+                _uiState.update {
+                    it.copy(
+                        settings = restored,
+                        lastBackupSummary = "Restored (${restored.favoriteGameIds.size} favs, ${restored.pinnedAppPackages.size} pinned)"
+                    )
+                }
+                loadWallpaperAsync(restored.customWallpaperPath)
+                feedback.updateBgm(restored.bgmEnabled, restored.bgmFilePath)
+                loadInstalledApps()
+                rescanLibrary()
+                postStatus("Settings restored from ${backupFile.name}")
+            }.onFailure { err ->
+                val msg = "Restore failed: ${err.message ?: "invalid backup"}"
+                _uiState.update { it.copy(lastBackupSummary = msg) }
+                postStatus(msg)
+            }
+        }
     }
 
     fun addRomRootPath(path: String) {
@@ -1263,7 +1746,33 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        runCatching { appContext.unregisterReceiver(packageChangeReceiver) }
         feedback.release()
         super.onCleared()
+    }
+
+    companion object {
+        /**
+         * Returns the uppercase A-Z bucket for a game title, or '#' for digits and symbols.
+         */
+        fun letterBucketFor(title: String): Char {
+            val first = title.trim().firstOrNull()?.uppercaseChar() ?: '#'
+            return if (first in 'A'..'Z') first else '#'
+        }
+
+        /**
+         * Maps each distinct starting letter in the sorted game list to its first index.
+         */
+        fun availableLetterIndices(games: List<GameItem>): List<Pair<Char, Int>> {
+            val result = mutableListOf<Pair<Char, Int>>()
+            val seen = HashSet<Char>()
+            games.forEachIndexed { idx, game ->
+                val bucket = letterBucketFor(game.cleanTitle)
+                if (seen.add(bucket)) {
+                    result += bucket to idx
+                }
+            }
+            return result
+        }
     }
 }

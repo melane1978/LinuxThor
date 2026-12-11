@@ -44,6 +44,7 @@ import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
+import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.Button
@@ -104,10 +105,8 @@ fun TopScreen(
     val platformAccent = activePlatform?.let { Color(it.accentColorHex) } ?: palette.accent
     val animatedGlow by animateColorAsState(targetValue = platformAccent, label = "platformGlow")
 
-    val wallpaperBitmap = remember(state.settings.customWallpaperPath) {
-        state.settings.customWallpaperPath
-            ?.takeIf { File(it).exists() }
-            ?.let { runCatching { BitmapFactory.decodeFile(it)?.asImageBitmap() }.getOrNull() }
+    val wallpaperBitmap = remember(state.wallpaperBitmap) {
+        state.wallpaperBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
     }
 
     val showCompactBottomInline = !state.secondaryDisplayConnected || state.settings.singleScreenMode
@@ -229,22 +228,48 @@ fun TopScreen(
                         )
                     }
                     state.settings.layoutMode == GameLayoutMode.CAROUSEL -> {
-                        GameCarouselView(
-                            games = state.currentGames,
-                            selectedIndex = state.selectedGameIndex,
-                            state = state,
-                            viewModel = viewModel,
-                            accentColor = animatedGlow
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (state.currentGames.size >= 15) {
+                                AlphaJumpBar(
+                                    games = state.currentGames,
+                                    selectedIndex = state.selectedGameIndex,
+                                    accentColor = animatedGlow,
+                                    onJumpToLetter = { viewModel.jumpToLetter(it) }
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                GameCarouselView(
+                                    games = state.currentGames,
+                                    selectedIndex = state.selectedGameIndex,
+                                    state = state,
+                                    viewModel = viewModel,
+                                    accentColor = animatedGlow
+                                )
+                            }
+                        }
                     }
                     else -> {
-                        GameGridView(
-                            games = state.currentGames,
-                            selectedIndex = state.selectedGameIndex,
-                            state = state,
-                            viewModel = viewModel,
-                            accentColor = animatedGlow
-                        )
+                        Column(modifier = Modifier.fillMaxSize()) {
+                            if (state.currentGames.size >= 15) {
+                                AlphaJumpBar(
+                                    games = state.currentGames,
+                                    selectedIndex = state.selectedGameIndex,
+                                    accentColor = animatedGlow,
+                                    onJumpToLetter = { viewModel.jumpToLetter(it) }
+                                )
+                                Spacer(modifier = Modifier.height(6.dp))
+                            }
+                            Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
+                                GameGridView(
+                                    games = state.currentGames,
+                                    selectedIndex = state.selectedGameIndex,
+                                    state = state,
+                                    viewModel = viewModel,
+                                    accentColor = animatedGlow
+                                )
+                            }
+                        }
                     }
                 }
             }
@@ -345,6 +370,27 @@ private fun LinuxTopStatusBar(state: ThorUiState, accentColor: Color) {
                             text = String.format(Locale.US, "%.1f/%.0fG", tel.usedRamGb, tel.totalRamGb),
                             style = MaterialTheme.typography.labelSmall,
                             color = palette.textSecondary
+                        )
+                    }
+                }
+                if (tel.totalStorageGb > 0f) {
+                    val storageColor = when {
+                        tel.freeStorageGb < 5f -> palette.danger
+                        tel.freeStorageGb < 15f -> palette.warning
+                        else -> palette.textSecondary
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Rounded.Storage,
+                            contentDescription = null,
+                            tint = storageColor,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(3.dp))
+                        Text(
+                            text = String.format(Locale.US, "%.0fG / %.0fG free", tel.usedStorageGb, tel.freeStorageGb),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = storageColor
                         )
                     }
                 }
@@ -460,6 +506,49 @@ private fun SingleScreenPodStrip(state: ThorUiState, viewModel: ThorViewModel) {
                         fontWeight = FontWeight.Bold
                     )
                 }
+            }
+        }
+    }
+}
+
+@Composable
+private fun AlphaJumpBar(
+    games: List<GameItem>,
+    selectedIndex: Int,
+    accentColor: Color,
+    onJumpToLetter: (Char) -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    val buckets = remember(games) { ThorViewModel.availableLetterIndices(games) }
+    val activeLetter = games.getOrNull(selectedIndex)?.let { ThorViewModel.letterBucketFor(it.cleanTitle) }
+
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(4.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        itemsIndexed(buckets, key = { _, item -> item.first }) { _, (letter, _) ->
+            val isCurrent = letter == activeLetter
+            Box(
+                contentAlignment = Alignment.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(if (isCurrent) accentColor else palette.surface.copy(alpha = 0.75f))
+                    .border(
+                        width = 1.dp,
+                        color = if (isCurrent) accentColor else palette.border,
+                        shape = RoundedCornerShape(6.dp)
+                    )
+                    .clickable { onJumpToLetter(letter) }
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Text(
+                    text = letter.toString(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isCurrent) Color.Black else palette.textSecondary,
+                    fontWeight = if (isCurrent) FontWeight.Bold else FontWeight.Medium,
+                    fontFamily = FontFamily.Monospace
+                )
             }
         }
     }
@@ -1011,6 +1100,8 @@ private fun ControllerFooterBar(state: ThorUiState) {
                 "[BOTTOM] [Stick/D-Pad] Games   [A] Play   [Y] Favorite   [L2/R2] Tabs"
             state.activePod == BottomPod.HOME ->
                 "[A] Open App   [X] Games (${state.allGames.size})   [L2/R2] Tabs   [Select] Settings"
+            state.currentGames.size >= 15 ->
+                "[A] Play   [B] Consoles   [Y] Fav   [L1/R1] Console   [R-Stick] A-Z   [Start] Menu"
             else ->
                 "[A] Play   [B] Consoles/Home   [Y] Favorite   [L1/R1] Console   [Start] Menu"
         }

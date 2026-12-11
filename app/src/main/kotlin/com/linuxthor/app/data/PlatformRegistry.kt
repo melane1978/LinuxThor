@@ -5,22 +5,42 @@ package com.linuxthor.app.data
  */
 object PlatformRegistry {
 
-    private fun retroArch64(id: String, name: String, core: String) = EmulatorOption(
+    private const val RETROARCH_DOWNLOAD_URL = "https://www.retroarch.com/?page=platforms"
+
+    private fun retroArch64(
+        id: String,
+        name: String,
+        core: String,
+        isRecommended: Boolean = false,
+        recommendationReason: String? = null
+    ) = EmulatorOption(
         id = id,
         displayName = "RetroArch 64 ($name)",
         packageNames = listOf("com.retroarch.aarch64", "com.retroarch"),
         activityClass = "com.retroarch.browser.retroactivity.RetroActivityFuture",
         retroArchCore = core,
-        launchMode = EmulatorLaunchMode.RETROARCH
+        launchMode = EmulatorLaunchMode.RETROARCH,
+        isRecommended = isRecommended,
+        recommendationReason = recommendationReason,
+        downloadUrl = RETROARCH_DOWNLOAD_URL
     )
 
-    private fun retroArchStd(id: String, name: String, core: String) = EmulatorOption(
+    private fun retroArchStd(
+        id: String,
+        name: String,
+        core: String,
+        isRecommended: Boolean = false,
+        recommendationReason: String? = null
+    ) = EmulatorOption(
         id = id,
         displayName = "RetroArch ($name)",
         packageNames = listOf("com.retroarch", "com.retroarch.aarch64"),
         activityClass = "com.retroarch.browser.retroactivity.RetroActivityFuture",
         retroArchCore = core,
-        launchMode = EmulatorLaunchMode.RETROARCH
+        launchMode = EmulatorLaunchMode.RETROARCH,
+        isRecommended = isRecommended,
+        recommendationReason = recommendationReason,
+        downloadUrl = RETROARCH_DOWNLOAD_URL
     )
 
     private val builtInPlatforms: List<PlatformSpec> = listOf(
@@ -33,6 +53,7 @@ object PlatformRegistry {
             accentColorHex = 0xFFEF4444,
             libretroSystemName = "Nintendo - Nintendo 3DS",
             isDualScreen = true,
+            emuGenWikiSlug = "Nintendo_3DS_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "azahar",
@@ -44,7 +65,11 @@ object PlatformRegistry {
                         "org.citra.citra_emu",
                         "org.citra.emu"
                     ),
-                    launchMode = EmulatorLaunchMode.AZAHAR
+                    launchMode = EmulatorLaunchMode.AZAHAR,
+                    isRecommended = true,
+                    recommendationReason = "Best for Thor: native dual-screen 3DS layout & Vulkan",
+                    downloadUrl = "https://github.com/azahar-emu/azahar/releases",
+                    githubRepo = "azahar-emu/azahar"
                 ),
                 retroArch64("ra_citra", "Citra", "citra_libretro_android.so")
             )
@@ -58,6 +83,7 @@ object PlatformRegistry {
             accentColorHex = 0xFF38BDF8,
             libretroSystemName = "Nintendo - Nintendo DS",
             isDualScreen = true,
+            emuGenWikiSlug = "Nintendo_DS_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "melonds",
@@ -67,13 +93,18 @@ object PlatformRegistry {
                         "me.magnum.melonds.nightly",
                         "me.magnum.melonds.dualscreen"
                     ),
-                    launchMode = EmulatorLaunchMode.MELONDS
+                    launchMode = EmulatorLaunchMode.MELONDS,
+                    isRecommended = true,
+                    recommendationReason = "Best for Thor: native dual-screen DS, accurate & free",
+                    downloadUrl = "https://github.com/rafaelvcaetano/melonDS-android/releases",
+                    githubRepo = "rafaelvcaetano/melonDS-android"
                 ),
                 EmulatorOption(
                     id = "drastic",
                     displayName = "DraStic DS",
                     packageNames = listOf("com.dsemu.drastic"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    downloadUrl = "https://play.google.com/store/apps/details?id=com.dsemu.drastic"
                 ),
                 retroArch64("ra_melonds", "melonDS DS", "melondsds_libretro_android.so"),
                 retroArch64("ra_desmume", "DeSmuME", "desmume_libretro_android.so")
@@ -87,6 +118,7 @@ object PlatformRegistry {
             extensions = setOf("rvz", "iso", "gcm", "gcz", "ciso", "wia", "chd"),
             accentColorHex = 0xFF8B5CF6,
             libretroSystemName = "Nintendo - GameCube",
+            emuGenWikiSlug = "GameCube_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "dolphin",
@@ -96,7 +128,10 @@ object PlatformRegistry {
                         "org.dolphinemu.dolphinemu.debug",
                         "org.mm.jr"
                     ),
-                    launchMode = EmulatorLaunchMode.DOLPHIN
+                    launchMode = EmulatorLaunchMode.DOLPHIN,
+                    isRecommended = true,
+                    recommendationReason = "Best accuracy & 3x+ Vulkan upscaling on Snapdragon 8 Gen 2",
+                    downloadUrl = "https://dolphin-emu.org/download/"
                 ),
                 retroArch64("ra_dolphin", "Dolphin", "dolphin_libretro_android.so")
             )
@@ -110,18 +145,25 @@ object PlatformRegistry {
             accentColorHex = 0xFF3B82F6,
             libretroSystemName = "Sony - PlayStation 2",
             requiresBiosHint = "PS2 BIOS required in NetherSX2",
+            emuGenWikiSlug = "PlayStation_2_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "nethersx2",
                     displayName = "NetherSX2 / AetherSX2",
                     packageNames = listOf("xyz.aethersx2.android"),
-                    launchMode = EmulatorLaunchMode.NETHERSX2
+                    launchMode = EmulatorLaunchMode.NETHERSX2,
+                    isRecommended = true,
+                    recommendationReason = "Best PS2 compatibility & smooth 2x-3x Vulkan on Thor",
+                    downloadUrl = "https://github.com/Trixarian/NetherSX2-patch/releases",
+                    githubRepo = "Trixarian/NetherSX2-patch"
                 ),
                 EmulatorOption(
                     id = "nethersx2_turnip",
                     displayName = "AetherSX2 Turnip",
                     packageNames = listOf("xyz.aethersx2.tturnip"),
-                    launchMode = EmulatorLaunchMode.NETHERSX2
+                    launchMode = EmulatorLaunchMode.NETHERSX2,
+                    downloadUrl = "https://github.com/Trixarian/NetherSX2-patch/releases",
+                    githubRepo = "Trixarian/NetherSX2-patch"
                 )
             )
         ),
@@ -133,6 +175,7 @@ object PlatformRegistry {
             extensions = setOf("iso", "cso", "chd", "pbp"),
             accentColorHex = 0xFF06B6D4,
             libretroSystemName = "Sony - PlayStation Portable",
+            emuGenWikiSlug = "PlayStation_Portable_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "ppsspp",
@@ -141,7 +184,11 @@ object PlatformRegistry {
                         "org.ppsspp.ppsspp",
                         "org.ppsspp.ppssppgold"
                     ),
-                    launchMode = EmulatorLaunchMode.PPSSPP
+                    launchMode = EmulatorLaunchMode.PPSSPP,
+                    isRecommended = true,
+                    recommendationReason = "Gold standard for PSP: native Vulkan & crisp 4x upscaling",
+                    downloadUrl = "https://www.ppsspp.org/download/",
+                    githubRepo = "hrydgard/ppsspp"
                 ),
                 retroArch64("ra_ppsspp", "PPSSPP", "ppsspp_libretro_android.so")
             )
@@ -154,8 +201,15 @@ object PlatformRegistry {
             extensions = setOf("z64", "n64", "v64", "zip"),
             accentColorHex = 0xFF10B981,
             libretroSystemName = "Nintendo - Nintendo 64",
+            emuGenWikiSlug = "Nintendo_64_emulators",
             emulators = listOf(
-                retroArch64("ra_mupen64", "Mupen64Plus-Next", "mupen64plus_next_gles3_libretro_android.so"),
+                retroArch64(
+                    "ra_mupen64",
+                    "Mupen64Plus-Next",
+                    "mupen64plus_next_gles3_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Best N64 core: high accuracy, upscaling & RetroAchievements"
+                ),
                 retroArchStd("ra_mupen64_std", "Mupen64Plus-Next", "mupen64plus_next_gles3_libretro_android.so"),
                 EmulatorOption(
                     id = "m64plusfz",
@@ -164,7 +218,8 @@ object PlatformRegistry {
                         "org.mupen64plusae.v3.fzurita",
                         "org.mupen64plusae.v3.fzurita.pro"
                     ),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    downloadUrl = "https://play.google.com/store/apps/details?id=org.mupen64plusae.v3.fzurita"
                 )
             )
         ),
@@ -176,8 +231,15 @@ object PlatformRegistry {
             extensions = setOf("sfc", "smc", "zip"),
             accentColorHex = 0xFFA855F7,
             libretroSystemName = "Nintendo - Super Nintendo Entertainment System",
+            emuGenWikiSlug = "Super_Nintendo_emulators",
             emulators = listOf(
-                retroArch64("ra_snes9x", "Snes9x", "snes9x_libretro_android.so"),
+                retroArch64(
+                    "ra_snes9x",
+                    "Snes9x",
+                    "snes9x_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Fast, rock-solid SNES compatibility with low input lag"
+                ),
                 retroArchStd("ra_snes9x_std", "Snes9x", "snes9x_libretro_android.so"),
                 retroArch64("ra_bsnes", "bsnes", "bsnes_libretro_android.so")
             )
@@ -190,8 +252,15 @@ object PlatformRegistry {
             extensions = setOf("nes", "zip", "unf", "fds"),
             accentColorHex = 0xFFF43F5E,
             libretroSystemName = "Nintendo - Nintendo Entertainment System",
+            emuGenWikiSlug = "Nintendo_Entertainment_System_emulators",
             emulators = listOf(
-                retroArch64("ra_fceumm", "FCEUmm", "fceumm_libretro_android.so"),
+                retroArch64(
+                    "ra_fceumm",
+                    "FCEUmm",
+                    "fceumm_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Broadest NES mapper support & great ROM hack compatibility"
+                ),
                 retroArchStd("ra_fceumm_std", "FCEUmm", "fceumm_libretro_android.so"),
                 retroArch64("ra_nestopia", "Nestopia UE", "nestopia_libretro_android.so")
             )
@@ -204,8 +273,15 @@ object PlatformRegistry {
             extensions = setOf("gba", "zip"),
             accentColorHex = 0xFF6366F1,
             libretroSystemName = "Nintendo - Game Boy Advance",
+            emuGenWikiSlug = "Game_Boy_Advance_emulators",
             emulators = listOf(
-                retroArch64("ra_mgba", "mGBA", "mgba_libretro_android.so"),
+                retroArch64(
+                    "ra_mgba",
+                    "mGBA",
+                    "mgba_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Most accurate GBA core with fast-forward & shader support"
+                ),
                 retroArchStd("ra_mgba_std", "mGBA", "mgba_libretro_android.so")
             )
         ),
@@ -217,8 +293,15 @@ object PlatformRegistry {
             extensions = setOf("gbc", "gb", "zip"),
             accentColorHex = 0xFFEAB308,
             libretroSystemName = "Nintendo - Game Boy Color",
+            emuGenWikiSlug = "Game_Boy/Game_Boy_Color_emulators",
             emulators = listOf(
-                retroArch64("ra_gambatte", "Gambatte", "gambatte_libretro_android.so"),
+                retroArch64(
+                    "ra_gambatte",
+                    "Gambatte",
+                    "gambatte_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Cycle-accurate GB/GBC core with custom color palettes"
+                ),
                 retroArchStd("ra_gambatte_std", "Gambatte", "gambatte_libretro_android.so"),
                 retroArch64("ra_sameboy", "SameBoy", "sameboy_libretro_android.so")
             )
@@ -231,8 +314,15 @@ object PlatformRegistry {
             extensions = setOf("md", "gen", "bin", "smd", "zip"),
             accentColorHex = 0xFF2563EB,
             libretroSystemName = "Sega - Mega Drive - Genesis",
+            emuGenWikiSlug = "Sega_Genesis_emulators",
             emulators = listOf(
-                retroArch64("ra_genesisplus", "Genesis Plus GX", "genesis_plus_gx_libretro_android.so"),
+                retroArch64(
+                    "ra_genesisplus",
+                    "Genesis Plus GX",
+                    "genesis_plus_gx_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Top accuracy for Genesis/Mega Drive & ROM hacks"
+                ),
                 retroArchStd("ra_genesisplus_std", "Genesis Plus GX", "genesis_plus_gx_libretro_android.so")
             )
         ),
@@ -244,8 +334,15 @@ object PlatformRegistry {
             extensions = setOf("zip"),
             accentColorHex = 0xFFF97316,
             libretroSystemName = "MAME",
+            emuGenWikiSlug = "Arcade_emulators",
             emulators = listOf(
-                retroArch64("ra_mame", "MAME Current", "mamearcade_libretro_android.so"),
+                retroArch64(
+                    "ra_mame",
+                    "MAME Current",
+                    "mamearcade_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Best modern MAME core on 64-bit ARM"
+                ),
                 retroArch64("ra_mame2003", "MAME 2003-Plus", "mame2003_plus_libretro_android.so"),
                 retroArch64("ra_fbneo", "FinalBurn Neo", "fbneo_libretro_android.so")
             )
@@ -260,12 +357,17 @@ object PlatformRegistry {
             accentColorHex = 0xFF94A3B8,
             libretroSystemName = "Sony - PlayStation",
             requiresBiosHint = "PS1 BIOS recommended",
+            emuGenWikiSlug = "PlayStation_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "duckstation",
                     displayName = "DuckStation",
                     packageNames = listOf("com.github.stenzek.duckstation"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    isRecommended = true,
+                    recommendationReason = "Best PS1 emulator: PGXP geometry fix & crisp Vulkan upscaling",
+                    downloadUrl = "https://github.com/stenzek/duckstation/releases",
+                    githubRepo = "stenzek/duckstation"
                 ),
                 retroArch64("ra_swanstation", "SwanStation", "swanstation_libretro_android.so")
             )
@@ -279,12 +381,17 @@ object PlatformRegistry {
             accentColorHex = 0xFF0EA5E9,
             libretroSystemName = "Nintendo - Wii U",
             isDualScreen = true,
+            emuGenWikiSlug = "Wii_U_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "cemu",
                     displayName = "Cemu (Dual Screen)",
                     packageNames = listOf("info.cemu.cemu", "info.cemu.cemu.debug"),
-                    launchMode = EmulatorLaunchMode.CEMU
+                    launchMode = EmulatorLaunchMode.CEMU,
+                    isRecommended = true,
+                    recommendationReason = "Best for Thor: standalone Android Wii U with dual-screen GamePad",
+                    downloadUrl = "https://github.com/SSimco/Cemu/releases",
+                    githubRepo = "SSimco/Cemu"
                 )
             )
         ),
@@ -297,8 +404,15 @@ object PlatformRegistry {
             accentColorHex = 0xFFEC4899,
             libretroSystemName = "The 3DO Company - 3DO",
             requiresBiosHint = "3DO BIOS required in RetroArch",
+            emuGenWikiSlug = "3DO_emulators",
             emulators = listOf(
-                retroArch64("ra_opera", "Opera", "opera_libretro_android.so")
+                retroArch64(
+                    "ra_opera",
+                    "Opera",
+                    "opera_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Best active 3DO core in RetroArch 64"
+                )
             )
         ),
         PlatformSpec(
@@ -309,8 +423,15 @@ object PlatformRegistry {
             extensions = setOf("zip", "dosz", "exe", "com", "bat"),
             accentColorHex = 0xFF22C55E,
             libretroSystemName = "DOS",
+            emuGenWikiSlug = "DOS_emulators",
             emulators = listOf(
-                retroArch64("ra_dosbox", "DOSBox Pure", "dosbox_pure_libretro_android.so")
+                retroArch64(
+                    "ra_dosbox",
+                    "DOSBox Pure",
+                    "dosbox_pure_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Plays zipped DOS games directly with automatic gamepad mapping"
+                )
             )
         ),
         PlatformSpec(
@@ -321,8 +442,15 @@ object PlatformRegistry {
             extensions = setOf("chd", "cue", "iso"),
             accentColorHex = 0xFF60A5FA,
             libretroSystemName = "Sega - Saturn",
+            emuGenWikiSlug = "Sega_Saturn_emulators",
             emulators = listOf(
-                retroArch64("ra_yabasanshiro", "YabaSanshiro", "yabasanshiro_libretro_android.so"),
+                retroArch64(
+                    "ra_yabasanshiro",
+                    "YabaSanshiro",
+                    "yabasanshiro_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Fastest Saturn core on Android with high-res rendering"
+                ),
                 retroArch64("ra_beetle_saturn", "Beetle Saturn", "mednafen_saturn_libretro_android.so")
             )
         ),
@@ -334,8 +462,15 @@ object PlatformRegistry {
             extensions = setOf("chd", "cue", "iso"),
             accentColorHex = 0xFF38BDF8,
             libretroSystemName = "Sega - Mega-CD - Sega CD",
+            emuGenWikiSlug = "Sega_CD_emulators",
             emulators = listOf(
-                retroArch64("ra_segacd", "Genesis Plus GX", "genesis_plus_gx_libretro_android.so")
+                retroArch64(
+                    "ra_segacd",
+                    "Genesis Plus GX",
+                    "genesis_plus_gx_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Most accurate Sega CD / Mega-CD core"
+                )
             )
         ),
         PlatformSpec(
@@ -346,8 +481,15 @@ object PlatformRegistry {
             extensions = setOf("chd", "cue", "pce", "zip"),
             accentColorHex = 0xFFF59E0B,
             libretroSystemName = "NEC - PC Engine CD - TurboGrafx-CD",
+            emuGenWikiSlug = "PC_Engine_(TurboGrafx-16)_emulators",
             emulators = listOf(
-                retroArch64("ra_pce", "Beetle PCE", "mednafen_pce_libretro_android.so")
+                retroArch64(
+                    "ra_pce",
+                    "Beetle PCE",
+                    "mednafen_pce_libretro_android.so",
+                    isRecommended = true,
+                    recommendationReason = "Cycle-accurate PC Engine / TurboGrafx-CD core"
+                )
             )
         ),
         PlatformSpec(
@@ -359,18 +501,25 @@ object PlatformRegistry {
             accentColorHex = 0xFF6366F1,
             libretroSystemName = "Sony - PlayStation 3",
             requiresBiosHint = "PS3 firmware required in RPCSX/aPS3e",
+            emuGenWikiSlug = "PlayStation_3_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "rpcsx",
                     displayName = "RPCSX (PS3)",
                     packageNames = listOf("net.rpcsx", "net.rpcsx.debug"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    isRecommended = true,
+                    recommendationReason = "Active Android PS3 port with Vulkan & Turnip driver support",
+                    downloadUrl = "https://github.com/RPCSX/rpcsx-ui-android/releases",
+                    githubRepo = "RPCSX/rpcsx-ui-android"
                 ),
                 EmulatorOption(
                     id = "aps3e",
                     displayName = "aPS3e (PS3)",
                     packageNames = listOf("aenu.aps3e", "aenu.aps3e.pro"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    downloadUrl = "https://github.com/aenu1/aps3e/releases",
+                    githubRepo = "aenu1/aps3e"
                 )
             )
         ),
@@ -382,6 +531,7 @@ object PlatformRegistry {
             extensions = setOf("nsp", "xci", "nca", "nro"),
             accentColorHex = 0xFFEF4444,
             libretroSystemName = "Nintendo - Nintendo Switch",
+            emuGenWikiSlug = "Nintendo_Switch_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "eden",
@@ -392,7 +542,11 @@ object PlatformRegistry {
                         "org.sudachi.sudachi_emu",
                         "org.yuzu.yuzu_emu"
                     ),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    isRecommended = true,
+                    recommendationReason = "Best Switch performance on Snapdragon 8 Gen 2 + Turnip drivers",
+                    downloadUrl = "https://github.com/eden-emulator/Releases/releases",
+                    githubRepo = "eden-emulator/Releases"
                 )
             )
         ),
@@ -404,6 +558,7 @@ object PlatformRegistry {
             extensions = setOf("rvz", "wbfs", "iso", "ciso", "gcz", "wia"),
             accentColorHex = 0xFF38BDF8,
             libretroSystemName = "Nintendo - Wii",
+            emuGenWikiSlug = "Wii_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "dolphin_wii",
@@ -413,7 +568,10 @@ object PlatformRegistry {
                         "org.dolphinemu.dolphinemu.debug",
                         "org.mm.jr"
                     ),
-                    launchMode = EmulatorLaunchMode.DOLPHIN
+                    launchMode = EmulatorLaunchMode.DOLPHIN,
+                    isRecommended = true,
+                    recommendationReason = "Best Wii emulator with Vulkan & custom controller profiles",
+                    downloadUrl = "https://dolphin-emu.org/download/"
                 )
             )
         ),
@@ -425,18 +583,24 @@ object PlatformRegistry {
             extensions = setOf("chd", "cdi", "gdi", "cue"),
             accentColorHex = 0xFFF97316,
             libretroSystemName = "Sega - Dreamcast",
+            emuGenWikiSlug = "Sega_Dreamcast_emulators",
             emulators = listOf(
                 EmulatorOption(
                     id = "flycast",
                     displayName = "Flycast",
                     packageNames = listOf("com.flycast.emulator"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    isRecommended = true,
+                    recommendationReason = "Best Dreamcast accuracy, NAOMI/Atomiswave & Vulkan support",
+                    downloadUrl = "https://github.com/flyinghead/flycast/releases",
+                    githubRepo = "flyinghead/flycast"
                 ),
                 EmulatorOption(
                     id = "redream",
                     displayName = "Redream",
                     packageNames = listOf("io.recompiled.redream"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    downloadUrl = "https://redream.io/download"
                 ),
                 retroArch64("ra_flycast", "Flycast", "flycast_libretro_android.so")
             )

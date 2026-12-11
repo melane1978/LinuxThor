@@ -18,6 +18,8 @@ data class SystemTelemetry(
     val batteryTempC: Float = 0f,
     val usedRamGb: Float = 0f,
     val totalRamGb: Float = 0f,
+    val usedStorageGb: Float = 0f,
+    val totalStorageGb: Float = 0f,
     val freeStorageGb: Float = 0f
 )
 
@@ -44,10 +46,12 @@ object SystemInfoProvider {
         val totalRam = memInfo.totalMem / (1024f * 1024f * 1024f)
         val usedRam = (memInfo.totalMem - memInfo.availMem) / (1024f * 1024f * 1024f)
 
-        val freeGb = runCatching {
+        val (usedStorageGb, totalStorageGb, freeStorageGb) = runCatching {
             val stat = StatFs(Environment.getExternalStorageDirectory().path)
-            (stat.availableBlocksLong * stat.blockSizeLong) / (1024f * 1024f * 1024f)
-        }.getOrDefault(0f)
+            val total = (stat.blockCountLong * stat.blockSizeLong) / (1024f * 1024f * 1024f)
+            val free = (stat.availableBlocksLong * stat.blockSizeLong) / (1024f * 1024f * 1024f)
+            Triple((total - free).coerceAtLeast(0f), total, free)
+        }.getOrDefault(Triple(0f, 0f, 0f))
 
         return SystemTelemetry(
             clockText = timeFormat.format(Date()),
@@ -56,7 +60,9 @@ object SystemInfoProvider {
             batteryTempC = tempTenths / 10f,
             usedRamGb = usedRam,
             totalRamGb = totalRam,
-            freeStorageGb = freeGb
+            usedStorageGb = usedStorageGb,
+            totalStorageGb = totalStorageGb,
+            freeStorageGb = freeStorageGb
         )
     }
 }

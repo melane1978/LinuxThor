@@ -91,6 +91,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.linuxthor.app.R
 import com.linuxthor.app.data.BottomPod
+import com.linuxthor.app.data.EmulatorAdvisorRepository
 import java.io.File
 import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
@@ -118,10 +119,8 @@ fun BottomScreen(
     embeddedInTopScreen: Boolean = false
 ) {
     val palette = LocalLinuxPalette.current
-    val wallpaperBitmap = remember(state.settings.customWallpaperPath) {
-        state.settings.customWallpaperPath
-            ?.takeIf { File(it).exists() }
-            ?.let { runCatching { BitmapFactory.decodeFile(it)?.asImageBitmap() }.getOrNull() }
+    val wallpaperBitmap = remember(state.wallpaperBitmap) {
+        state.wallpaperBitmap?.takeIf { !it.isRecycled }?.asImageBitmap()
     }
 
     val isBottomFocused = !embeddedInTopScreen &&
@@ -953,15 +952,50 @@ private fun EmulatorsTab(
     }
     val listState = rememberLazyListState()
 
-    // Re-read merged platforms whenever customConfigVersion or overrides change;
-    // always include platforms with custom-bound emulators so newly bound apps appear immediately below.
+    val advisor = state.emulatorAdvisor
+
+    // Re-read merged platforms whenever customConfigVersion, overrides, or online picks change;
+    // always include platforms with custom-bound emulators and inject any brand-new online community picks.
     val allPlatforms = remember(state.customConfigVersion) { PlatformRegistry.platforms }
     val displayPlatforms = remember(
         state.visiblePlatforms,
         state.settings.platformEmulatorOverrides,
-        state.customConfigVersion
+        state.customConfigVersion,
+        advisor.cache.picksByPlatform
     ) {
-        state.emulatorListPlatforms(allPlatforms)
+        state.emulatorListPlatforms(allPlatforms).map { spec ->
+            EmulatorAdvisorRepository.mergeCommunityPick(
+                spec,
+                advisor.cache.picksByPlatform[spec.id.lowercase()]
+            )
+        }
+    }
+
+    // Pre-check installed package + versionName whenever platforms or installed packages change
+    val installedPackageByKey = remember(
+        displayPlatforms,
+        state.customConfigVersion,
+        state.installedPackagesVersion
+    ) {
+        buildMap<String, String?> {
+            displayPlatforms.forEach { spec ->
+                spec.emulators.forEach { emu ->
+                    put("${spec.id}::${emu.id}", EmulatorLauncher.findInstalledPackage(context, emu))
+                }
+            }
+        }
+    }
+    val installedVersionByKey = remember(installedPackageByKey, state.installedPackagesVersion) {
+        buildMap<String, String?> {
+            installedPackageByKey.forEach { (key, pkg) ->
+                val ver = if (pkg != null) {
+                    runCatching { context.packageManager.getPackageInfo(pkg, 0).versionName?.trim() }.getOrNull()
+                } else {
+                    null
+                }
+                put(key, ver)
+            }
+        }
     }
 
     // Build flat action + LazyColumn item index mapping for full gamepad navigation
@@ -969,6 +1003,14 @@ private fun EmulatorsTab(
     val lazyIndexByAction = mutableListOf<Int>()
 
     // Header actions (LazyColumn item 0)
+    val autoBestBtnIdx = actions.size
+    actions += { viewModel.autoSelectBestEmulators() }
+    lazyIndexByAction += 0
+
+    val checkOnlineBtnIdx = actions.size
+    actions += { viewModel.checkOnlineEmulatorPicks() }
+    lazyIndexByAction += 0
+
     val bindBtnIdx = actions.size
     actions += { showBindPicker = !showBindPicker }
     lazyIndexByAction += 0
@@ -996,11 +1038,37 @@ private fun EmulatorsTab(
     }
 
     val emuStartIndexByPlatform = mutableMapOf<String, Int>()
+    val wikiActionIndexByPlatform = mutableMapOf<String, Int>()
+    val redditActionIndexByPlatform = mutableMapOf<String, Int>()
+    val emuActionIndexByKey = mutableMapOf<String, Int>()
+    val getActionIndexByKey = mutableMapOf<String, Int>()
     displayPlatforms.forEachIndexed { platformIdx, spec ->
+        wikiActionIndexByPlatform[spec.id] = actions.size
+        actions += { viewModel.openPlatformWiki(spec) }
+        lazyIndexByAction += (platformIdx + 1)
+
+        redditActionIndexByPlatform[spec.id] = actions.size
+        actions += { viewModel.openPlatformReddit(spec) }
+        lazyIndexByAction += (platformIdx + 1)
+
         emuStartIndexByPlatform[spec.id] = actions.size
         spec.emulators.forEach { emu ->
+            val key = "${spec.id}::${emu.id}"
+            emuActionIndexByKey[key] = actions.size
             actions += { viewModel.setPlatformEmulator(spec.id, emu.id) }
             lazyIndexByAction += (platformIdx + 1)
+
+            val installed = installedPackageByKey[key] != null
+            val installedVer = installedVersionByKey[key]
+            val release = emu.githubRepo?.let { advisor.cache.releasesByRepo[it] }
+            val resolvedUrl = release?.htmlUrl?.takeIf { it.isNotBlank() } ?: emu.downloadUrl
+            val updateAvailable = installed && release != null &&
+                EmulatorAdvisorRepository.isRemoteReleaseNewer(installedVer, release.latestTag)
+            if ((updateAvailable || !installed) && (!release?.apkUrl.isNullOrBlank() || !resolvedUrl.isNullOrBlank())) {
+                getActionIndexByKey[key] = actions.size
+                actions += { viewModel.installOrUpdateEmulator(emu, release, resolvedUrl) }
+                lazyIndexByAction += (platformIdx + 1)
+            }
         }
     }
 
@@ -1052,7 +1120,7 @@ private fun EmulatorsTab(
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
                     Text(
-                        text = "Custom Emulators (Future-Proof)",
+                        text = "Emulator Advisor & Custom Bindings",
                         style = MaterialTheme.typography.labelMedium,
                         color = palette.accent,
                         fontWeight = FontWeight.Bold
@@ -1069,32 +1137,113 @@ private fun EmulatorsTab(
                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         SettingsFocusBox(
+                            focused = isFocused(autoBestBtnIdx),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.weight(1.1f)
+                        ) {
+                            Button(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(autoBestBtnIdx)
+                                    viewModel.autoSelectBestEmulators()
+                                },
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = palette.accent,
+                                    contentColor = Color.Black
+                                ),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.Star, contentDescription = null, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Auto-Select Best", fontWeight = FontWeight.Bold, fontSize = 11.sp, maxLines = 1)
+                            }
+                        }
+                        SettingsFocusBox(
+                            focused = isFocused(checkOnlineBtnIdx),
+                            shape = RoundedCornerShape(20.dp),
+                            modifier = Modifier.weight(0.95f)
+                        ) {
+                            OutlinedButton(
+                                onClick = {
+                                    viewModel.setSettingsFocusIndex(checkOnlineBtnIdx)
+                                    viewModel.checkOnlineEmulatorPicks()
+                                },
+                                enabled = !advisor.isChecking,
+                                border = BorderStroke(1.dp, palette.accent),
+                                modifier = Modifier.fillMaxWidth(),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
+                            ) {
+                                Icon(Icons.Rounded.SystemUpdate, contentDescription = null, modifier = Modifier.size(14.dp), tint = palette.accent)
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text(
+                                    if (advisor.isChecking) "Checking..." else "Check Online",
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 11.sp,
+                                    color = palette.accent,
+                                    maxLines = 1
+                                )
+                            }
+                        }
+                    }
+                    advisor.statusText?.let { onlineStatus ->
+                        Text(
+                            text = onlineStatus,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (advisor.isChecking || advisor.downloadingEmulatorId != null) palette.accent else palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    if (advisor.downloadingEmulatorId != null) {
+                        LinearProgressIndicator(
+                            progress = { advisor.downloadProgress.coerceIn(0f, 1f) },
+                            color = palette.accent,
+                            trackColor = palette.surfaceElevated,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(4.dp)
+                                .clip(RoundedCornerShape(4.dp))
+                        )
+                    }
+                    state.lastAutoSelectSummary?.let { summary ->
+                        Text(
+                            text = summary,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.success,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        SettingsFocusBox(
                             focused = isFocused(bindBtnIdx),
                             shape = RoundedCornerShape(20.dp),
                             modifier = Modifier.weight(1.2f)
                         ) {
-                            Button(
+                            OutlinedButton(
                                 onClick = {
                                     viewModel.setSettingsFocusIndex(bindBtnIdx)
                                     showBindPicker = !showBindPicker
                                 },
-                                colors = ButtonDefaults.buttonColors(
-                                    containerColor = if (showBindPicker) palette.surfaceElevated else palette.accent,
-                                    contentColor = if (showBindPicker) palette.textPrimary else Color.Black
-                                ),
+                                border = BorderStroke(1.dp, if (showBindPicker) palette.accent else palette.border),
                                 modifier = Modifier.fillMaxWidth(),
                                 contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp)
                             ) {
                                 Icon(
                                     if (showBindPicker) Icons.Rounded.Clear else Icons.Rounded.Add,
                                     contentDescription = null,
-                                    modifier = Modifier.size(15.dp)
+                                    modifier = Modifier.size(15.dp),
+                                    tint = palette.accent
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
                                     if (showBindPicker) "Close Picker" else "Bind Installed App",
-                                    fontWeight = FontWeight.Bold,
+                                    fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.sp,
+                                    color = palette.textPrimary,
                                     maxLines = 1
                                 )
                             }
@@ -1232,10 +1381,12 @@ private fun EmulatorsTab(
         }
 
         items(displayPlatforms, key = { "${it.id}_${state.customConfigVersion}" }) { spec ->
+            val onlinePick = advisor.cache.picksByPlatform[spec.id.lowercase()]
             val selectedId = state.settings.platformEmulatorOverrides[spec.id]
-                ?: spec.emulators.firstOrNull { EmulatorLauncher.findInstalledPackage(context, it) != null }?.id
+                ?: spec.bestInstalledEmulator { emu -> installedPackageByKey["${spec.id}::${emu.id}"] != null }?.id
                 ?: spec.emulators.firstOrNull()?.id
-            val baseIdx = emuStartIndexByPlatform[spec.id] ?: -1
+            val wikiIdx = wikiActionIndexByPlatform[spec.id] ?: -1
+            val redditIdx = redditActionIndexByPlatform[spec.id] ?: -1
 
             Surface(
                 color = palette.surface,
@@ -1244,19 +1395,102 @@ private fun EmulatorsTab(
                 modifier = Modifier.fillMaxWidth()
             ) {
                 Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.SpaceBetween, modifier = Modifier.fillMaxWidth()) {
-                        Text(
-                            text = "${spec.fullName} (${spec.id})",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = Color(spec.accentColorHex)
-                        )
-                        spec.requiresBiosHint?.let { hint ->
-                            Text(hint, style = MaterialTheme.typography.labelSmall, color = palette.warning)
+                    Row(
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${spec.fullName} (${spec.id})",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = Color(spec.accentColorHex),
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            spec.requiresBiosHint?.let { hint ->
+                                Text(hint, style = MaterialTheme.typography.labelSmall, color = palette.warning)
+                            }
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            SettingsFocusBox(
+                                focused = isFocused(wikiIdx),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Surface(
+                                    color = palette.surfaceElevated,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.clickable {
+                                        if (wikiIdx >= 0) viewModel.setSettingsFocusIndex(wikiIdx)
+                                        viewModel.openPlatformWiki(spec)
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Wiki",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.textSecondary,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
+                            SettingsFocusBox(
+                                focused = isFocused(redditIdx),
+                                shape = RoundedCornerShape(6.dp)
+                            ) {
+                                Surface(
+                                    color = palette.surfaceElevated,
+                                    shape = RoundedCornerShape(6.dp),
+                                    border = BorderStroke(1.dp, palette.border),
+                                    modifier = Modifier.clickable {
+                                        if (redditIdx >= 0) viewModel.setSettingsFocusIndex(redditIdx)
+                                        viewModel.openPlatformReddit(spec)
+                                    }
+                                ) {
+                                    Text(
+                                        text = "Reddit",
+                                        fontSize = 10.sp,
+                                        fontWeight = FontWeight.SemiBold,
+                                        color = palette.accent,
+                                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                                    )
+                                }
+                            }
                         }
                     }
-                    spec.emulators.forEachIndexed { emuOffset, emu ->
-                        val itemIdx = baseIdx + emuOffset
-                        val installed = EmulatorLauncher.findInstalledPackage(context, emu) != null
+                    if (onlinePick != null && onlinePick.thorTip.isNotBlank()) {
+                        val sourceLabel = onlinePick.source.ifBlank { "Community" }
+                        Text(
+                            text = "Tip ($sourceLabel): ${onlinePick.thorTip}",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.accent.copy(alpha = 0.9f),
+                            fontSize = 10.sp,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    spec.emulators.forEach { emu ->
+                        val key = "${spec.id}::${emu.id}"
+                        val itemIdx = emuActionIndexByKey[key] ?: -1
+                        val getIdx = getActionIndexByKey[key] ?: -1
+                        val installed = installedPackageByKey[key] != null
+                        val installedVer = installedVersionByKey[key]
+                        val release = emu.githubRepo?.let { advisor.cache.releasesByRepo[it] }
+                        val resolvedUrl = release?.htmlUrl?.takeIf { it.isNotBlank() } ?: emu.downloadUrl
+                        val isTopPick = if (onlinePick != null && onlinePick.recommendedId.isNotBlank()) {
+                            emu.id == onlinePick.recommendedId
+                        } else {
+                            emu.isRecommended
+                        }
+                        val displayReason = if (isTopPick && !onlinePick?.reason.isNullOrBlank()) {
+                            onlinePick?.reason
+                        } else {
+                            emu.recommendationReason
+                        }
                         val active = emu.id == selectedId
                         val focused = isFocused(itemIdx)
                         Surface(
@@ -1276,28 +1510,172 @@ private fun EmulatorsTab(
                             Row(
                                 modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
                                 verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                Text(
-                                    emu.displayName,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = palette.textPrimary,
+                                Column(
                                     modifier = Modifier.weight(1f),
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis
-                                )
-                                Row(verticalAlignment = Alignment.CenterVertically) {
-                                    if (installed) {
-                                        Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(14.dp))
-                                        Spacer(modifier = Modifier.width(4.dp))
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                    ) {
+                                        Text(
+                                            emu.displayName,
+                                            style = MaterialTheme.typography.bodyMedium,
+                                            color = palette.textPrimary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            modifier = Modifier.weight(1f, fill = false)
+                                        )
+                                        if (isTopPick) {
+                                            Surface(
+                                                color = palette.accent.copy(alpha = 0.18f),
+                                                shape = RoundedCornerShape(4.dp),
+                                                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.7f))
+                                            ) {
+                                                Text(
+                                                    text = "★ BEST",
+                                                    fontSize = 9.sp,
+                                                    fontWeight = FontWeight.Bold,
+                                                    color = palette.accent,
+                                                    modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp),
+                                                    maxLines = 1
+                                                )
+                                            }
+                                        }
                                     }
-                                    Text(
-                                        text = if (installed) "Installed" else "Missing",
-                                        style = MaterialTheme.typography.labelSmall,
-                                        color = if (installed) palette.success else palette.textSecondary
-                                    )
+                                    displayReason?.let { reason ->
+                                        Text(
+                                            text = reason,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary,
+                                            fontSize = 10.sp,
+                                            maxLines = 2,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    if (release != null) {
+                                        val isNewer = installed &&
+                                            EmulatorAdvisorRepository.isRemoteReleaseNewer(installedVer, release.latestTag)
+                                        val datePart = release.publishedDate.takeIf { it.isNotBlank() }?.let { " ($it)" }.orEmpty()
+                                        val versionLine = when {
+                                            installed && isNewer && !installedVer.isNullOrBlank() ->
+                                                "Local: $installedVer • Update: ${release.latestTag}$datePart"
+                                            installed && !installedVer.isNullOrBlank() ->
+                                                "Local: $installedVer • Up to date$datePart"
+                                            else ->
+                                                "GitHub latest: ${release.latestTag}$datePart"
+                                        }
+                                        Text(
+                                            text = versionLine,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (installed && !isNewer) palette.success else palette.accent.copy(alpha = 0.9f),
+                                            fontSize = 9.sp,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                ) {
+                                    val updateAvailable = installed && release != null &&
+                                        EmulatorAdvisorRepository.isRemoteReleaseNewer(installedVer, release.latestTag)
+                                    val isDownloadingThis = advisor.downloadingEmulatorId == emu.id
+                                    val hasDirectApk = !release?.apkUrl.isNullOrBlank()
+                                    if (installed) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Icon(Icons.Rounded.CheckCircle, contentDescription = null, tint = palette.success, modifier = Modifier.size(14.dp))
+                                            Spacer(modifier = Modifier.width(3.dp))
+                                            Text(
+                                                text = "Installed",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = palette.success
+                                            )
+                                        }
+                                        if (updateAvailable && getIdx >= 0) {
+                                            SettingsFocusBox(
+                                                focused = isFocused(getIdx),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Surface(
+                                                    color = palette.accent,
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    modifier = Modifier.clickable(enabled = advisor.downloadingEmulatorId == null) {
+                                                        viewModel.setSettingsFocusIndex(getIdx)
+                                                        viewModel.installOrUpdateEmulator(emu, release, resolvedUrl)
+                                                    }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.SystemUpdate,
+                                                            contentDescription = "Update ${emu.displayName}",
+                                                            tint = Color.Black,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(2.dp))
+                                                        Text(
+                                                            text = if (isDownloadingThis) "..." else "Update",
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = Color.Black
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    } else {
+                                        Text(
+                                            text = "Missing",
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = palette.textSecondary
+                                        )
+                                        if (getIdx >= 0 && (hasDirectApk || !resolvedUrl.isNullOrBlank())) {
+                                            SettingsFocusBox(
+                                                focused = isFocused(getIdx),
+                                                shape = RoundedCornerShape(6.dp)
+                                            ) {
+                                                Surface(
+                                                    color = palette.accent.copy(alpha = 0.2f),
+                                                    shape = RoundedCornerShape(6.dp),
+                                                    border = BorderStroke(1.dp, palette.accent),
+                                                    modifier = Modifier.clickable(enabled = advisor.downloadingEmulatorId == null) {
+                                                        viewModel.setSettingsFocusIndex(getIdx)
+                                                        viewModel.installOrUpdateEmulator(emu, release, resolvedUrl)
+                                                    }
+                                                ) {
+                                                    Row(
+                                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 3.dp),
+                                                        verticalAlignment = Alignment.CenterVertically
+                                                    ) {
+                                                        Icon(
+                                                            Icons.Rounded.Download,
+                                                            contentDescription = "Install ${emu.displayName}",
+                                                            tint = palette.accent,
+                                                            modifier = Modifier.size(12.dp)
+                                                        )
+                                                        Spacer(modifier = Modifier.width(2.dp))
+                                                        Text(
+                                                            text = when {
+                                                                isDownloadingThis -> "..."
+                                                                hasDirectApk -> "Install"
+                                                                else -> "Get"
+                                                            },
+                                                            fontSize = 10.sp,
+                                                            fontWeight = FontWeight.Bold,
+                                                            color = palette.accent
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
                                     if (emu.isCustom) {
-                                        Spacer(modifier = Modifier.width(6.dp))
                                         IconButton(
                                             onClick = { viewModel.removeCustomEmulator(spec.id, emu.id) },
                                             modifier = Modifier.size(20.dp)
@@ -1355,6 +1733,8 @@ private fun LibraryTab(
     actions += { onPickRomFolder() }
     actions += { onOpenHomeSettings() }
     actions += { viewModel.clearBoxartCache() }
+    actions += { viewModel.backupSettingsToStorage() }
+    actions += { viewModel.restoreSettingsFromStorage() }
     if (state.settings.hiddenGameIds.isNotEmpty()) {
         actions += { viewModel.unhideAllGames() }
     }
@@ -1769,6 +2149,56 @@ private fun LibraryTab(
                     Text("Clear Boxart", fontSize = 11.sp, color = palette.textPrimary)
                 }
             }
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val backupIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(backupIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(backupIdx)
+                        viewModel.backupSettingsToStorage()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Download, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Backup Settings", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                }
+            }
+            val restoreBackupIdx = cursor++
+            SettingsFocusBox(
+                focused = isFocused(restoreBackupIdx),
+                shape = RoundedCornerShape(20.dp),
+                modifier = Modifier.weight(1f)
+            ) {
+                OutlinedButton(
+                    onClick = {
+                        viewModel.setSettingsFocusIndex(restoreBackupIdx)
+                        viewModel.restoreSettingsFromStorage()
+                    },
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Icon(Icons.Rounded.Refresh, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.success)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Restore Backup", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+                }
+            }
+        }
+
+        state.lastBackupSummary?.let { summary ->
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = palette.success,
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
         }
 
         if (state.settings.hiddenGameIds.isNotEmpty()) {

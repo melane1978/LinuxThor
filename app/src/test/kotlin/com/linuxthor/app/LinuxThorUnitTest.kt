@@ -359,4 +359,213 @@ class LinuxThorUnitTest {
             tempFallback.deleteRecursively()
         }
     }
+
+    @Test
+    fun platformRegistry_everyBuiltInPlatformHasRecommendedEmulatorWithReasonAndUrl() {
+        PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+        for (spec in PlatformRegistry.platforms) {
+            val recommended = spec.emulators.filter { it.isRecommended }
+            assertEquals("Platform ${spec.id} should have exactly 1 recommended emulator", 1, recommended.size)
+            val top = recommended.first()
+            assertTrue("Missing reason for ${spec.id}", !top.recommendationReason.isNullOrBlank())
+            assertTrue("Missing downloadUrl for ${spec.id}", !top.downloadUrl.isNullOrBlank())
+            assertEquals(top.id, spec.recommendedEmulator()?.id)
+        }
+    }
+
+    @Test
+    fun platformSpec_bestInstalledEmulatorPrefersRecommendedOverCustomAndFallsBack() {
+        PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+        val baseNds = PlatformRegistry.findById("nds")!!
+        val customEmu = com.linuxthor.app.data.EmulatorOption(
+            id = "custom_ds",
+            displayName = "Custom DS",
+            packageNames = listOf("com.example.customds"),
+            isCustom = true
+        )
+        val specWithCustomFirst = baseNds.copy(emulators = listOf(customEmu) + baseNds.emulators)
+
+        // When both custom and recommended (melonDS) are installed, prefer recommended
+        val bestWhenRecInstalled = specWithCustomFirst.bestInstalledEmulator { emu ->
+            emu.id == "custom_ds" || emu.id == "melonds"
+        }
+        assertEquals("melonds", bestWhenRecInstalled?.id)
+
+        // When recommended is missing, fall back to installed alternative
+        val bestWhenRecMissing = specWithCustomFirst.bestInstalledEmulator { emu ->
+            emu.id == "drastic"
+        }
+        assertEquals("drastic", bestWhenRecMissing?.id)
+    }
+
+    @Test
+    fun emulatorAdvisor_parsesCommunityFeedGitHubReleasesAndBuildsCommunityUrls() {
+        val sampleFeed = """
+            {
+              "updated": "2026-12-11",
+              "sources": "EmuGen Wiki • r/EmulationOnAndroid",
+              "picks": [
+                {
+                  "platformId": "n3ds",
+                  "recommendedId": "azahar",
+                  "displayName": "Azahar (Dual Screen)",
+                  "reason": "Active dual-screen 3DS emulator",
+                  "thorTip": "Use Vulkan backend",
+                  "source": "EmuGen Wiki",
+                  "downloadUrl": "https://github.com/azahar-emu/azahar/releases"
+                }
+              ]
+            }
+        """.trimIndent()
+
+        val feed = com.linuxthor.app.data.EmulatorAdvisorRepository.parseCommunityFeed(sampleFeed)
+        assertNotNull(feed)
+        assertEquals("2026-12-11", feed!!.updated)
+        assertEquals(1, feed.picks.size)
+        assertEquals("azahar", feed.picks.first().recommendedId)
+
+        // Single release object (/releases/latest)
+        val latestObj = """{"tag_name":"2121.2","published_at":"2026-12-01T14:30:00Z","html_url":"https://github.com/azahar-emu/azahar/releases/tag/2121.2"}"""
+        val snap1 = com.linuxthor.app.data.EmulatorAdvisorRepository.parseGitHubReleaseJson("azahar-emu/azahar", latestObj, nowMs = 1000L)
+        assertNotNull(snap1)
+        assertEquals("2121.2", snap1!!.latestTag)
+        assertEquals("2026-12-01", snap1.publishedDate)
+
+        // Prerelease array fallback (/releases?per_page=1)
+        val preArray = """[{"tag_name":"v0.2-beta","published_at":"2026-11-28T09:00:00Z","html_url":"https://github.com/SSimco/Cemu/releases/tag/v0.2-beta"}]"""
+        val snap2 = com.linuxthor.app.data.EmulatorAdvisorRepository.parseGitHubReleaseJson("SSimco/Cemu", preArray, nowMs = 2000L)
+        assertNotNull(snap2)
+        assertEquals("v0.2-beta", snap2!!.latestTag)
+        assertEquals("2026-11-28", snap2.publishedDate)
+
+        // Disk cache round-trip
+        val tempCache = createTempDirectory("linuxthor_advisor_cache_test").toFile()
+        try {
+            val cache = com.linuxthor.app.data.EmulatorAdvisorCache(
+                feedUpdated = feed.updated,
+                feedSources = feed.sources,
+                checkedAtMs = 3000L,
+                picksByPlatform = feed.picks.associateBy { it.platformId },
+                releasesByRepo = mapOf("azahar-emu/azahar" to snap1)
+            )
+            com.linuxthor.app.data.EmulatorAdvisorRepository.saveCache(tempCache, cache)
+            val reloaded = com.linuxthor.app.data.EmulatorAdvisorRepository.loadCache(tempCache)
+            assertEquals("2026-12-11", reloaded.feedUpdated)
+            assertEquals("2121.2", reloaded.releasesByRepo["azahar-emu/azahar"]?.latestTag)
+        } finally {
+            tempCache.deleteRecursively()
+        }
+
+        // Verify Wiki & Reddit URLs on built-in platforms
+        PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+        val n3ds = PlatformRegistry.findById("n3ds")!!
+        assertTrue(n3ds.emuGenWikiUrl().contains("Nintendo_3DS_emulators"))
+        assertTrue(n3ds.redditSearchUrl().contains("r/EmulationOnAndroid/search"))
+    }
+
+    @Test
+    fun emulatorAdvisor_selectsArm64ApkMergesNewRemotePickAndComparesVersions() {
+        val repo = com.linuxthor.app.data.EmulatorAdvisorRepository
+
+        // GitHub asset selection should prefer arm64 release APK over x86/debug/zip
+        val releaseWithAssets = """
+            {
+              "tag_name": "2128.0",
+              "published_at": "2026-12-10T10:00:00Z",
+              "html_url": "https://github.com/azahar-emu/azahar/releases/tag/2128.0",
+              "assets": [
+                {"name": "azahar-2128.0-windows.zip", "browser_download_url": "https://example.com/win.zip"},
+                {"name": "azahar-2128.0-x86_64.apk", "browser_download_url": "https://example.com/x86.apk"},
+                {"name": "azahar-2128.0-arm64-debug.apk", "browser_download_url": "https://example.com/debug.apk"},
+                {"name": "azahar-2128.0-arm64-release.apk", "browser_download_url": "https://example.com/arm64.apk"}
+              ]
+            }
+        """.trimIndent()
+        val snap = repo.parseGitHubReleaseJson("azahar-emu/azahar", releaseWithAssets, nowMs = 5000L)
+        assertNotNull(snap)
+        assertEquals("https://example.com/arm64.apk", snap!!.apkUrl)
+        assertEquals("azahar-2128.0-arm64-release.apk", snap.apkFileName)
+
+        // Version comparison
+        assertTrue(repo.isRemoteReleaseNewer("2127.1-vanilla", "2128.0"))
+        assertTrue(repo.isRemoteReleaseNewer("1.9.3", "v1.10.0"))
+        assertEquals(false, repo.isRemoteReleaseNewer("2127.1-vanilla", "2127.1"))
+        assertEquals(false, repo.isRemoteReleaseNewer("2128.0", "2127.1"))
+        assertEquals(false, repo.isRemoteReleaseNewer("1.2.0", "20261210"))
+
+        // Dynamic injection of a brand-new online-recommended emulator
+        PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+        val basePs3 = PlatformRegistry.findById("ps3")!!
+        val brandNewPick = com.linuxthor.app.data.CommunityPick(
+            platformId = "ps3",
+            recommendedId = "ps3_nextgen",
+            displayName = "NextGen PS3",
+            packageNames = listOf("org.nextgen.ps3"),
+            githubRepo = "nextgen/ps3-android",
+            reason = "New community #1",
+            downloadUrl = "https://github.com/nextgen/ps3-android/releases"
+        )
+        val merged = repo.mergeCommunityPick(basePs3, brandNewPick)
+        assertEquals("ps3_nextgen", merged.emulators.first().id)
+        assertTrue(merged.emulators.first().isRecommended)
+        assertEquals("org.nextgen.ps3", merged.emulators.first().packageNames.first())
+    }
+
+    @Test
+    fun appUpdater_validatesHttpsAndTrustedGitHubApkDomains() {
+        val updater = com.linuxthor.app.launcher.AppUpdater
+        assertTrue(updater.isSafeHttpsUrl("https://github.com/melane1978/LinuxThor/releases"))
+        assertEquals(false, updater.isSafeHttpsUrl("http://github.com/melane1978/LinuxThor"))
+        assertEquals(false, updater.isSafeHttpsUrl("file:///etc/passwd"))
+        assertEquals(false, updater.isSafeHttpsUrl("javascript:alert(1)"))
+
+        assertTrue(updater.isTrustedApkDownloadUrl("https://github.com/azahar-emu/azahar/releases/download/2127.1/azahar.apk"))
+        assertTrue(updater.isTrustedApkDownloadUrl("https://objects.githubusercontent.com/some-asset.apk"))
+        assertEquals(false, updater.isTrustedApkDownloadUrl("https://evil.example.com/fake.apk"))
+        assertEquals(false, updater.isTrustedApkDownloadUrl("http://github.com/azahar.apk"))
+    }
+
+    @Test
+    fun settingsStore_backupAndRestoreRoundTripsUserSettings() {
+        val tempDir = createTempDirectory("linuxthor_backup_test").toFile()
+        try {
+            val original = com.linuxthor.app.data.UserSettings(
+                romRootPaths = listOf("/storage/emulated/0/ROMs"),
+                favoriteGameIds = setOf("nes::/roms/nes/Mario.zip", "snes::/roms/snes/Zelda.sfc"),
+                pinnedAppPackages = listOf("dev.imranr.obtainium", "com.android.chrome"),
+                platformEmulatorOverrides = mapOf("n3ds" to "azahar", "ps2" to "nethersx2")
+            )
+            val target = com.linuxthor.app.data.SettingsStore.resolveBackupTargetFile(
+                romRoots = listOf(tempDir.absolutePath),
+                fallbackDir = tempDir
+            )
+            val exported = com.linuxthor.app.data.SettingsStore.exportSettingsToFile(original, target)
+            assertTrue(exported.isSuccess)
+            assertTrue(target.exists())
+
+            val imported = com.linuxthor.app.data.SettingsStore.importSettingsFromFile(target)
+            assertTrue(imported.isSuccess)
+            assertEquals(original.favoriteGameIds, imported.getOrThrow().favoriteGameIds)
+            assertEquals(original.pinnedAppPackages, imported.getOrThrow().pinnedAppPackages)
+            assertEquals(original.platformEmulatorOverrides, imported.getOrThrow().platformEmulatorOverrides)
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun thorViewModel_availableLetterIndicesMapsBucketsAccurately() {
+        val sampleGames = listOf("1942", "3D World", "Castlevania", "Contra", "Super Mario Bros.", "Zelda").mapIndexed { i, title ->
+            com.linuxthor.app.data.GameItem(
+                id = "nes::$i",
+                platformId = "nes",
+                filePath = "/roms/nes/$title.nes",
+                fileName = "$title.nes",
+                cleanTitle = title,
+                fileSizeBytes = 1024L
+            )
+        }
+        val buckets = com.linuxthor.app.state.ThorViewModel.availableLetterIndices(sampleGames)
+        assertEquals(listOf('#' to 0, 'C' to 2, 'S' to 4, 'Z' to 5), buckets)
+    }
 }

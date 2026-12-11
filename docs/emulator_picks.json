@@ -1,0 +1,231 @@
+{
+  "updated": "2026-12-11",
+  "sources": "EmuGen Wiki • Retro Game Corps • r/EmulationOnAndroid",
+  "picks": [
+    {
+      "platformId": "n3ds",
+      "recommendedId": "azahar",
+      "displayName": "Azahar (Dual Screen)",
+      "packageNames": ["org.azahar_emu.azahar", "io.github.azahar_emu.azahar"],
+      "githubRepo": "azahar-emu/azahar",
+      "reason": "Community #1 for 3DS on Android: active Citra/Lime3DS successor with native dual-screen support.",
+      "thorTip": "Use Vulkan backend + Turnip driver if a game glitches on Snapdragon 8 Gen 2.",
+      "source": "EmuGen Wiki & r/EmulationOnAndroid",
+      "downloadUrl": "https://github.com/azahar-emu/azahar/releases"
+    },
+    {
+      "platformId": "nds",
+      "recommendedId": "melonds",
+      "displayName": "melonDS (Dual Screen)",
+      "packageNames": ["me.magnum.melonds", "me.magnum.melonds.nightly", "me.magnum.melonds.dualscreen"],
+      "githubRepo": "rafaelvcaetano/melonDS-android",
+      "reason": "Open-source DS standard with DSi support, RetroAchievements, and native dual-screen layout.",
+      "thorTip": "Enable secondary display mode for full-screen top + touch bottom DS play.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://github.com/rafaelvcaetano/melonDS-android/releases"
+    },
+    {
+      "platformId": "gc",
+      "recommendedId": "dolphin",
+      "displayName": "Dolphin",
+      "reason": "Undisputed GameCube leader with Vulkan upscaling and per-game profiles.",
+      "thorTip": "Snapdragon 8 Gen 2 handles 3x resolution with Vulkan and Dual Core enabled.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://dolphin-emu.org/download/"
+    },
+    {
+      "platformId": "wii",
+      "recommendedId": "dolphin_wii",
+      "displayName": "Dolphin",
+      "reason": "Best Android Wii emulator with Classic Controller & motion mapping.",
+      "thorTip": "Map Wii IR pointer to right stick or touchscreen per game.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://dolphin-emu.org/download/"
+    },
+    {
+      "platformId": "ps2",
+      "recommendedId": "nethersx2",
+      "displayName": "NetherSX2 / AetherSX2",
+      "packageNames": ["xyz.aethersx2.android"],
+      "githubRepo": "Trixarian/NetherSX2-patch",
+      "reason": "Community standard for PS2 on Android: ad-free, high compatibility, fast Vulkan.",
+      "thorTip": "Runs most PS2 titles at 2x-3x resolution on Thor; switch to OpenGL for rare blending bugs.",
+      "source": "Retro Game Corps & r/EmulationOnAndroid",
+      "downloadUrl": "https://github.com/Trixarian/NetherSX2-patch/releases"
+    },
+    {
+      "platformId": "psp",
+      "recommendedId": "ppsspp",
+      "displayName": "PPSSPP",
+      "packageNames": ["org.ppsspp.ppsspp", "org.ppsspp.ppssppgold"],
+      "githubRepo": "hrydgard/ppsspp",
+      "reason": "Gold standard for PSP with near-perfect compatibility and crisp 4x+ Vulkan rendering.",
+      "thorTip": "Enable 4x rendering resolution and anisotropic filtering for razor-sharp visuals.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.ppsspp.org/download/"
+    },
+    {
+      "platformId": "psx",
+      "recommendedId": "duckstation",
+      "displayName": "DuckStation",
+      "packageNames": ["com.github.stenzek.duckstation"],
+      "githubRepo": "stenzek/duckstation",
+      "reason": "Community #1 for PS1: PGXP geometry correction removes texture wobble + high-res Vulkan.",
+      "thorTip": "Enable PGXP Geometry Correction and 4x-5x internal resolution.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://github.com/stenzek/duckstation/releases"
+    },
+    {
+      "platformId": "wiiu",
+      "recommendedId": "cemu",
+      "displayName": "Cemu (Dual Screen)",
+      "packageNames": ["info.cemu.cemu", "info.cemu.cemu.debug"],
+      "githubRepo": "SSimco/Cemu",
+      "reason": "Active Android port of Cemu with dual-screen GamePad support.",
+      "thorTip": "Use Mesa Turnip Adreno drivers for the biggest compatibility boost on 8 Gen 2.",
+      "source": "r/EmulationOnAndroid",
+      "downloadUrl": "https://github.com/SSimco/Cemu/releases"
+    },
+    {
+      "platformId": "ps3",
+      "recommendedId": "rpcsx",
+      "displayName": "RPCSX (PS3)",
+      "packageNames": ["net.rpcsx", "net.rpcsx.debug"],
+      "githubRepo": "RPCSX/rpcsx-ui-android",
+      "reason": "Most actively developed open-source PS3 emulator for Android (aPS3e is a secondary option).",
+      "thorTip": "Install official PS3 firmware and test with latest Turnip Vulkan drivers.",
+      "source": "r/EmulationOnAndroid",
+      "downloadUrl": "https://github.com/RPCSX/rpcsx-ui-android/releases"
+    },
+    {
+      "platformId": "switch",
+      "recommendedId": "eden",
+      "displayName": "Eden / Citron / Sudachi",
+      "packageNames": ["dev.eden.eden_emulator", "org.citron.citron_emu", "org.sudachi.sudachi_emu"],
+      "githubRepo": "eden-emulator/Releases",
+      "reason": "Current community favorites among active Yuzu forks on Snapdragon Android handhelds.",
+      "thorTip": "Pair with Mesa Turnip drivers (v24/v25+) on Snapdragon 8 Gen 2.",
+      "source": "r/EmulationOnAndroid",
+      "downloadUrl": "https://github.com/eden-emulator/Releases/releases"
+    },
+    {
+      "platformId": "dreamcast",
+      "recommendedId": "flycast",
+      "displayName": "Flycast",
+      "packageNames": ["com.flycast.emulator"],
+      "githubRepo": "flyinghead/flycast",
+      "reason": "Free, open-source Dreamcast leader with Vulkan, widescreen hacks & NAOMI support.",
+      "thorTip": "Standalone Flycast supports RetroAchievements and per-pixel sorting.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://github.com/flyinghead/flycast/releases"
+    },
+    {
+      "platformId": "n64",
+      "recommendedId": "ra_mupen64",
+      "displayName": "RetroArch 64 (Mupen64Plus-Next)",
+      "reason": "Top N64 accuracy with GLES3/ParaLLEl RDP and RetroAchievements.",
+      "thorTip": "M64Plus FZ is also a great standalone backup for tough titles.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "snes",
+      "recommendedId": "ra_snes9x",
+      "displayName": "RetroArch 64 (Snes9x)",
+      "reason": "Best balance of accuracy, ROM hack compatibility, and low input latency.",
+      "thorTip": "Try CRT or LCD shaders in RetroArch on the OLED screen.",
+      "source": "Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "nes",
+      "recommendedId": "ra_fceumm",
+      "displayName": "RetroArch 64 (FCEUmm)",
+      "reason": "Broadest NES mapper coverage — ideal for hacks and homebrew.",
+      "thorTip": "Switch to Mesen/Nestopia if a specific cartridge needs cycle accuracy.",
+      "source": "Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "gba",
+      "recommendedId": "ra_mgba",
+      "displayName": "RetroArch 64 (mGBA)",
+      "reason": "Gold standard GBA core with top accuracy, color correction, and fast-forward.",
+      "thorTip": "Enable LCD3x or GBA color correction for authentic handheld tones.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "gbc",
+      "recommendedId": "ra_gambatte",
+      "displayName": "RetroArch 64 (Gambatte)",
+      "reason": "Cycle-accurate GB/GBC core with customizable palettes and RetroAchievements.",
+      "thorTip": "Enable GBC color correction for accurate Game Boy Color hues.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "megadrive",
+      "recommendedId": "ra_genesisplus",
+      "displayName": "RetroArch 64 (Genesis Plus GX)",
+      "reason": "Most accurate Genesis / Mega Drive core with wide ROM hack support.",
+      "thorTip": "Handles Mega Drive, Master System, Game Gear, and Mega-CD seamlessly.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "mame",
+      "recommendedId": "ra_mame",
+      "displayName": "RetroArch 64 (MAME Current)",
+      "reason": "Best accuracy for current MAME ROM sets; use FBNeo for Capcom/Neo Geo/shmups.",
+      "thorTip": "Match your ROM set version with the MAME or FBNeo core.",
+      "source": "EmuGen Wiki & Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "saturn",
+      "recommendedId": "ra_yabasanshiro",
+      "displayName": "RetroArch 64 (YabaSanshiro)",
+      "reason": "Fastest Saturn option on Android; Beetle Saturn is more accurate when needed.",
+      "thorTip": "Use Beetle Saturn for games with graphical glitches in YabaSanshiro.",
+      "source": "Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "segacd",
+      "recommendedId": "ra_segacd",
+      "displayName": "RetroArch 64 (Genesis Plus GX)",
+      "reason": "Top Sega CD / Mega-CD accuracy with CHD support.",
+      "thorTip": "Place bios_CD_U/E/J.bin inside RetroArch/system.",
+      "source": "EmuGen Wiki",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "pcenginecd",
+      "recommendedId": "ra_pce",
+      "displayName": "RetroArch 64 (Beetle PCE)",
+      "reason": "Cycle-accurate PC Engine / TurboGrafx-CD core.",
+      "thorTip": "Requires syscard3.pce in RetroArch/system for CD games.",
+      "source": "EmuGen Wiki",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "3do",
+      "recommendedId": "ra_opera",
+      "displayName": "RetroArch 64 (Opera)",
+      "reason": "Active 3DO core in RetroArch 64 with CHD support.",
+      "thorTip": "Place panafz10.bin BIOS in RetroArch/system.",
+      "source": "EmuGen Wiki",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    },
+    {
+      "platformId": "dos",
+      "recommendedId": "ra_dosbox",
+      "displayName": "RetroArch 64 (DOSBox Pure)",
+      "reason": "Runs zipped DOS games directly with automatic controller mapping.",
+      "thorTip": "No manual mounting needed — just launch the .zip file.",
+      "source": "Retro Game Corps",
+      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+    }
+  ]
+}
