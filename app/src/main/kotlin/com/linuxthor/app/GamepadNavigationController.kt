@@ -72,7 +72,12 @@ class GamepadNavigationController {
         }
 
         // While a modal dialog is open, let Compose handle navigation inside the dialog
-        if (state.gameMenuTarget != null || state.corruptedRomTarget != null) {
+        if (state.gameMenuTarget != null ||
+            state.corruptedRomTarget != null ||
+            state.corruptedRescanTargets.isNotEmpty() ||
+            state.missingBiosPrompt != null ||
+            state.launchTroubleshootPrompt != null
+        ) {
             return false
         }
 
@@ -260,6 +265,9 @@ class GamepadNavigationController {
             return
         }
         when {
+            state.corruptedRescanTargets.isNotEmpty() -> viewModel.dismissCorruptedRescanPrompt()
+            state.missingBiosPrompt != null -> viewModel.dismissMissingBiosPrompt()
+            state.launchTroubleshootPrompt != null -> viewModel.dismissLaunchTroubleshootPrompt()
             state.corruptedRomTarget != null -> viewModel.dismissCorruptedRomPrompt()
             state.gameMenuTarget != null -> viewModel.openGameMenu(null)
             state.activePod == BottomPod.SEARCH && state.searchQuery.isNotEmpty() -> {

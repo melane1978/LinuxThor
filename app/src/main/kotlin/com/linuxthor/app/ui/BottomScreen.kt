@@ -1735,6 +1735,7 @@ private fun LibraryTab(
     actions += { viewModel.clearBoxartCache() }
     actions += { viewModel.backupSettingsToStorage() }
     actions += { viewModel.restoreSettingsFromStorage() }
+    actions += { viewModel.checkBiosAndKeysStatus() }
     if (state.settings.hiddenGameIds.isNotEmpty()) {
         actions += { viewModel.unhideAllGames() }
     }
@@ -2199,6 +2200,89 @@ private fun LibraryTab(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+        }
+
+        val biosCheckIdx = cursor++
+        SettingsFocusBox(
+            focused = isFocused(biosCheckIdx),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = {
+                    viewModel.setSettingsFocusIndex(biosCheckIdx)
+                    viewModel.checkBiosAndKeysStatus()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.CheckCircle, contentDescription = null, modifier = Modifier.size(15.dp), tint = palette.accent)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Check BIOS & Keys Status", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+            }
+        }
+
+        state.lastBiosCheckSummary?.let { summary ->
+            val hasMissing = state.biosStatusReport.any {
+                it.state == com.linuxthor.app.data.BiosCheckState.MISSING
+            }
+            Text(
+                text = summary,
+                style = MaterialTheme.typography.labelSmall,
+                color = if (hasMissing) palette.warning else palette.success,
+                fontWeight = FontWeight.SemiBold,
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+
+        if (state.biosStatusReport.isNotEmpty()) {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    state.biosStatusReport.forEach { item ->
+                        val (badgeText, badgeColor) = when (item.state) {
+                            com.linuxthor.app.data.BiosCheckState.FOUND -> "OK" to palette.success
+                            com.linuxthor.app.data.BiosCheckState.MISSING -> "MISSING" to palette.danger
+                            com.linuxthor.app.data.BiosCheckState.EMULATOR_MANAGED -> "IN APP" to palette.accent
+                        }
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.Top
+                        ) {
+                            Column(modifier = Modifier.weight(1f)) {
+                                Text(
+                                    text = "${item.platformShortName} • ${item.requiredFiles}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontWeight = FontWeight.Bold,
+                                    color = palette.textPrimary
+                                )
+                                Text(
+                                    text = item.detail,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    fontSize = 10.sp,
+                                    color = palette.textSecondary,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                            Text(
+                                text = badgeText,
+                                style = MaterialTheme.typography.labelSmall,
+                                fontWeight = FontWeight.Bold,
+                                color = badgeColor,
+                                modifier = Modifier.padding(start = 8.dp)
+                            )
+                        }
+                    }
+                }
+            }
         }
 
         if (state.settings.hiddenGameIds.isNotEmpty()) {

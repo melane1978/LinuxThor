@@ -15,11 +15,14 @@ import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.linuxthor.app.data.ArtworkRepository
 import com.linuxthor.app.data.ArtworkSyncOutcome
+import com.linuxthor.app.data.BiosCheckState
+import com.linuxthor.app.data.BiosChecker
 import com.linuxthor.app.data.BottomPod
 import com.linuxthor.app.data.CustomConfigRepository
 import com.linuxthor.app.data.CustomEmulatorConfig
 import com.linuxthor.app.data.EmulatorAdvisorCache
 import com.linuxthor.app.data.EmulatorAdvisorRepository
+import com.linuxthor.app.data.EmulatorLaunchMode
 import com.linuxthor.app.data.EmulatorOption
 import com.linuxthor.app.data.GitHubReleaseSnapshot
 import com.linuxthor.app.data.GameItem
@@ -27,6 +30,8 @@ import com.linuxthor.app.data.GameLayoutMode
 import com.linuxthor.app.data.InstalledAppInfo
 import com.linuxthor.app.data.LinuxThemePreset
 import com.linuxthor.app.data.MameNameCatalog
+import com.linuxthor.app.data.MissingBiosPrompt
+import com.linuxthor.app.data.PlatformBiosStatus
 import com.linuxthor.app.data.PlatformRegistry
 import com.linuxthor.app.data.PlatformSpec
 import com.linuxthor.app.data.RomScanner
@@ -38,6 +43,7 @@ import com.linuxthor.app.launcher.AppUpdater
 import com.linuxthor.app.launcher.EmulatorLauncher
 import com.linuxthor.app.launcher.FeedbackController
 import com.linuxthor.app.launcher.InstallLaunchOutcome
+import com.linuxthor.app.launcher.RetroArchHistorySnapshot
 import com.linuxthor.app.launcher.LaunchResult
 import com.linuxthor.app.launcher.ReleaseInfo
 import com.linuxthor.app.launcher.SystemInfoProvider
@@ -78,7 +84,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.5",
+    val currentVersion: String = "1.2.6",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -103,6 +109,21 @@ data class ActiveGameSession(
     val platformShortName: String,
     val platformAccentHex: Long,
     val startedAtMs: Long = System.currentTimeMillis()
+)
+
+data class SuggestedEmulatorOption(
+    val option: EmulatorOption,
+    val isVerifiedOnDevice: Boolean = false
+)
+
+data class LaunchTroubleshootPrompt(
+    val game: GameItem,
+    val failedOption: EmulatorOption,
+    val platformShortName: String,
+    val isRetroArchCoreIssue: Boolean,
+    val reasonMessage: String,
+    val alternatives: List<SuggestedEmulatorOption>,
+    val biosHint: String? = null
 )
 
 /**
@@ -136,6 +157,8 @@ data class ThorUiState(
     val lastRescanSummary: String? = null,
     val lastAutoSelectSummary: String? = null,
     val lastBackupSummary: String? = null,
+    val lastBiosCheckSummary: String? = null,
+    val biosStatusReport: List<PlatformBiosStatus> = emptyList(),
     val emulatorAdvisor: EmulatorAdvisorState = EmulatorAdvisorState(),
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
@@ -149,6 +172,9 @@ data class ThorUiState(
     val statusMessage: String? = null,
     val gameMenuTarget: GameItem? = null,
     val corruptedRomTarget: GameItem? = null,
+    val corruptedRescanTargets: List<GameItem> = emptyList(),
+    val missingBiosPrompt: MissingBiosPrompt? = null,
+    val launchTroubleshootPrompt: LaunchTroubleshootPrompt? = null,
     val artworkSync: ArtworkSyncState = ArtworkSyncState(),
     val appUpdate: AppUpdateState = AppUpdateState(),
     val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
@@ -266,6 +292,17 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var settingsItemCount: Int = 0
+
+    private data class PendingLaunchCheck(
+        val game: GameItem,
+        val option: EmulatorOption,
+        val launchedAtMs: Long,
+        val retroArchSnapshotBefore: RetroArchHistorySnapshot?,
+        val leftAppToEmulator: Boolean = false
+    )
+
+    @Volatile
+    private var pendingLaunchCheck: PendingLaunchCheck? = null
 
     // Live receiver so newly installed, updated, or removed Android apps appear immediately
     private val packageChangeReceiver = object : BroadcastReceiver() {
@@ -424,11 +461,102 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
         val s = _uiState.value.settings
         feedback.resumeBgm(s.bgmEnabled, s.bgmFilePath)
+        evaluatePendingLaunchOnResume()
     }
 
     fun onPauseActivity() {
+        pendingLaunchCheck = pendingLaunchCheck?.copy(leftAppToEmulator = true)
         _uiState.update { it.copy(topScreenResumed = false) }
         feedback.pauseBgm()
+    }
+
+    /**
+     * Checks whether the most recently launched game actually booted when the user returns
+     * to LinuxThor. For RetroArch, uses content_history.lpl to detect missing/incompatible cores
+     * accurately; for standalone emulators, offers quick switching after a rapid (<8s) exit.
+     */
+    private fun evaluatePendingLaunchOnResume() {
+        val pending = pendingLaunchCheck ?: return
+        if (!pending.leftAppToEmulator) return
+        pendingLaunchCheck = null
+
+        val elapsedMs = System.currentTimeMillis() - pending.launchedAtMs
+        if (elapsedMs < 700L) return
+
+        viewModelScope.launch(Dispatchers.IO) {
+            val basePlatform = PlatformRegistry.findById(pending.game.platformId) ?: return@launch
+            val onlinePick = _uiState.value.emulatorAdvisor.cache.picksByPlatform[basePlatform.id.lowercase()]
+            val platform = EmulatorAdvisorRepository.mergeCommunityPick(basePlatform, onlinePick)
+            val verifiedCores = EmulatorLauncher.findVerifiedRetroArchCores()
+
+            val alternatives = platform.emulators
+                .filter { candidate ->
+                    candidate.id != pending.option.id &&
+                        EmulatorLauncher.findInstalledPackage(appContext, candidate) != null
+                }
+                .map { candidate ->
+                    val isVerified = candidate.launchMode == EmulatorLaunchMode.RETROARCH &&
+                        candidate.retroArchCore?.lowercase() in verifiedCores
+                    SuggestedEmulatorOption(option = candidate, isVerifiedOnDevice = isVerified)
+                }
+                .sortedWith(
+                    compareByDescending<SuggestedEmulatorOption> { it.isVerifiedOnDevice }
+                        .thenByDescending { it.option.isRecommended }
+                )
+
+            if (pending.option.launchMode == EmulatorLaunchMode.RETROARCH) {
+                val before = pending.retroArchSnapshotBefore
+                    ?: RetroArchHistorySnapshot(null, 0L, 0L, null)
+                val after = EmulatorLauncher.snapshotRetroArchHistory()
+                val booted = EmulatorLauncher.didRetroArchLaunchSucceed(
+                    before = before,
+                    after = after,
+                    romFileName = pending.game.fileName,
+                    expectedCoreFile = pending.option.retroArchCore
+                )
+                if (!booted) {
+                    val reason = if (alternatives.isNotEmpty()) {
+                        "\"${pending.game.cleanTitle}\" didn't start with ${pending.option.displayName}. " +
+                            "The core may be missing in RetroArch or incompatible with this ROM. Try switching:"
+                    } else {
+                        "\"${pending.game.cleanTitle}\" didn't start with ${pending.option.displayName}. " +
+                            "Open RetroArch → Online Updater → Core Downloader and verify this core is installed."
+                    }
+                    val biosHint = BiosChecker.biosHintForPlatform(platform.id, pending.game)
+                    _uiState.update {
+                        it.copy(
+                            launchTroubleshootPrompt = LaunchTroubleshootPrompt(
+                                game = pending.game,
+                                failedOption = pending.option,
+                                platformShortName = platform.shortName,
+                                isRetroArchCoreIssue = true,
+                                reasonMessage = reason,
+                                alternatives = alternatives,
+                                biosHint = biosHint
+                            )
+                        )
+                    }
+                }
+            } else if (elapsedMs <= 8_000L && alternatives.isNotEmpty()) {
+                val secs = (elapsedMs / 1000L).coerceAtLeast(1L)
+                val reason = "\"${pending.game.cleanTitle}\" returned from ${pending.option.displayName} after ${secs}s. " +
+                    "If the game failed to boot or crashed, try another installed emulator:"
+                val biosHint = BiosChecker.biosHintForPlatform(platform.id, pending.game)
+                _uiState.update {
+                    it.copy(
+                        launchTroubleshootPrompt = LaunchTroubleshootPrompt(
+                            game = pending.game,
+                            failedOption = pending.option,
+                            platformShortName = platform.shortName,
+                            isRetroArchCoreIssue = false,
+                            reasonMessage = reason,
+                            alternatives = alternatives,
+                            biosHint = biosHint
+                        )
+                    )
+                }
+            }
+        }
     }
 
     fun setShowBottomMenuDuringGame(show: Boolean) {
@@ -538,7 +666,18 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
             val totalGames = scanned.values.sumOf { it.size }
             val consoleCount = scanned.count { it.value.isNotEmpty() }
-            val summary = "Rescanned: $totalGames games across $consoleCount consoles"
+            val corrupted = if (userTriggered) {
+                scanned.values
+                    .flatten()
+                    .filter { game -> EmulatorLauncher.looksCorruptedOrEmpty(File(game.filePath)) }
+            } else {
+                emptyList()
+            }
+            val summary = if (corrupted.isNotEmpty()) {
+                "Rescanned: $totalGames games ($consoleCount consoles) • ${corrupted.size} corrupted found"
+            } else {
+                "Rescanned: $totalGames games across $consoleCount consoles"
+            }
 
             _uiState.update {
                 it.copy(
@@ -547,6 +686,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                     selectedGameIndex = 0,
                     isScanning = false,
                     lastRescanSummary = if (userTriggered) summary else it.lastRescanSummary,
+                    corruptedRescanTargets = if (userTriggered) corrupted else it.corruptedRescanTargets,
                     hasStoragePermission = checkStoragePermission(),
                     customConfigPath = cfgPath,
                     customConfigVersion = it.customConfigVersion + 1
@@ -1131,18 +1271,39 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun launchGame(game: GameItem) {
+    fun launchGame(game: GameItem, skipBiosCheck: Boolean = false) {
         triggerConfirmFeedback()
         val emulator = resolveEmulatorForGame(game)
         if (emulator == null) {
             postStatus("No emulator configured for ${game.platformId}.")
             return
         }
+        val romFile = File(game.filePath)
+        if (!skipBiosCheck && !EmulatorLauncher.looksCorruptedOrEmpty(romFile)) {
+            val missingBios = BiosChecker.checkBeforeLaunch(game, emulator)
+            if (missingBios != null) {
+                _uiState.update { it.copy(missingBiosPrompt = missingBios) }
+                postStatus("${missingBios.title}: ${missingBios.requiredFiles.firstOrNull().orEmpty()}")
+                return
+            }
+        }
+        val raSnapshotBefore = if (emulator.launchMode == EmulatorLaunchMode.RETROARCH) {
+            EmulatorLauncher.snapshotRetroArchHistory()
+        } else {
+            null
+        }
         when (val result = EmulatorLauncher.launch(appContext, game, emulator)) {
             is LaunchResult.Success -> {
                 val platform = PlatformRegistry.findById(game.platformId)
                 recordRecentGame(game.id)
                 requestArtwork(game)
+                pendingLaunchCheck = PendingLaunchCheck(
+                    game = game,
+                    option = emulator,
+                    launchedAtMs = System.currentTimeMillis(),
+                    retroArchSnapshotBefore = raSnapshotBefore,
+                    leftAppToEmulator = false
+                )
                 _uiState.update {
                     it.copy(
                         activeGameSession = ActiveGameSession(
@@ -1155,7 +1316,9 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                         activeAppName = null,
                         activeAppPackage = null,
                         showBottomMenuDuringGame = false,
-                        oledBlackout = false
+                        oledBlackout = false,
+                        missingBiosPrompt = null,
+                        launchTroubleshootPrompt = null
                     )
                 }
                 postStatus(result.message)
@@ -1170,6 +1333,143 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun dismissCorruptedRomPrompt() {
         _uiState.update { it.copy(corruptedRomTarget = null) }
+    }
+
+    fun dismissCorruptedRescanPrompt() {
+        _uiState.update { it.copy(corruptedRescanTargets = emptyList()) }
+    }
+
+    /**
+     * Deletes all corrupted/truncated ROM files discovered during Rescan ROMs
+     * and immediately refreshes the in-memory game library.
+     */
+    fun deleteCorruptedRescanFiles() {
+        val targets = _uiState.value.corruptedRescanTargets
+        if (targets.isEmpty()) return
+        triggerConfirmFeedback()
+        _uiState.update { it.copy(corruptedRescanTargets = emptyList()) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val removedIds = mutableSetOf<String>()
+            var failedCount = 0
+            for (game in targets) {
+                val file = File(game.filePath)
+                val deleted = !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+                if (deleted) {
+                    removedIds += game.id
+                } else {
+                    failedCount++
+                }
+            }
+            if (removedIds.isNotEmpty()) {
+                updateSettings { s ->
+                    s.copy(
+                        favoriteGameIds = s.favoriteGameIds - removedIds,
+                        recentGameIds = s.recentGameIds.filterNot { it in removedIds },
+                        hiddenGameIds = s.hiddenGameIds - removedIds
+                    )
+                }
+                _uiState.update { state ->
+                    val updatedMap = mutableMapOf<String, List<GameItem>>()
+                    state.gamesByPlatform.forEach { (pid, list) ->
+                        val remaining = list.filterNot { it.id in removedIds }
+                        if (remaining.isNotEmpty()) {
+                            updatedMap[pid] = remaining
+                        }
+                    }
+                    val currentList = updatedMap[state.selectedPlatformId].orEmpty()
+                    val clampedIdx = state.selectedGameIndex
+                        .coerceIn(0, (currentList.size - 1).coerceAtLeast(0))
+                    val totalRemaining = updatedMap.values.sumOf { it.size }
+                    val summary = if (failedCount == 0) {
+                        "Removed ${removedIds.size} corrupted ROM(s) • $totalRemaining games left"
+                    } else {
+                        "Removed ${removedIds.size} corrupted ROM(s) ($failedCount failed)"
+                    }
+                    state.copy(
+                        gamesByPlatform = updatedMap,
+                        selectedGameIndex = clampedIdx,
+                        lastRescanSummary = summary
+                    )
+                }
+            }
+            val msg = if (failedCount == 0) {
+                "Removed ${removedIds.size} corrupted ROM file(s)"
+            } else {
+                "Removed ${removedIds.size} file(s), $failedCount could not be deleted"
+            }
+            postStatus(msg)
+        }
+    }
+
+    fun dismissMissingBiosPrompt() {
+        _uiState.update { it.copy(missingBiosPrompt = null) }
+    }
+
+    fun launchGameIgnoringBiosWarning(game: GameItem) {
+        _uiState.update { it.copy(missingBiosPrompt = null) }
+        launchGame(game, skipBiosCheck = true)
+    }
+
+    /**
+     * Scans shared storage for required BIOS/Keys files across the user's active platforms
+     * and stores a structured report shown in Settings -> Library.
+     */
+    fun checkBiosAndKeysStatus() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val state = _uiState.value
+            val report = BiosChecker.scanBiosStatusForPlatforms(
+                activePlatforms = state.visiblePlatforms,
+                gamesByPlatform = state.gamesByPlatform
+            )
+            val missing = report.count { it.state == BiosCheckState.MISSING }
+            val found = report.count { it.state == BiosCheckState.FOUND }
+            val summary = when {
+                report.isEmpty() -> "No BIOS-dependent platforms detected in your library"
+                missing > 0 -> "$missing BIOS/key item(s) missing • $found verified"
+                else -> "All verifiable BIOS files look good ($found verified)"
+            }
+            _uiState.update {
+                it.copy(
+                    biosStatusReport = report,
+                    lastBiosCheckSummary = summary
+                )
+            }
+            postStatus(summary)
+        }
+    }
+
+    fun dismissLaunchTroubleshootPrompt() {
+        _uiState.update { it.copy(launchTroubleshootPrompt = null) }
+    }
+
+    /**
+     * Switches either the whole platform or just this game to an alternative core/emulator
+     * from the troubleshooting prompt and immediately relaunches the game.
+     */
+    fun switchEmulatorAndRelaunch(
+        game: GameItem,
+        newOption: EmulatorOption,
+        applyToWholePlatform: Boolean = true
+    ) {
+        triggerConfirmFeedback()
+        val failedOption = _uiState.value.launchTroubleshootPrompt?.failedOption
+        _uiState.update { it.copy(launchTroubleshootPrompt = null) }
+        failedOption?.let { EmulatorLauncher.clearHungBackgroundEmulator(appContext, it) }
+        EmulatorLauncher.clearHungBackgroundEmulator(appContext, newOption)
+        if (applyToWholePlatform) {
+            updateSettings { s ->
+                s.copy(
+                    platformEmulatorOverrides = s.platformEmulatorOverrides + (game.platformId to newOption.id),
+                    gameEmulatorOverrides = s.gameEmulatorOverrides - game.id
+                )
+            }
+        } else {
+            updateSettings { s ->
+                s.copy(gameEmulatorOverrides = s.gameEmulatorOverrides + (game.id to newOption.id))
+            }
+        }
+        launchGame(game)
     }
 
     /**

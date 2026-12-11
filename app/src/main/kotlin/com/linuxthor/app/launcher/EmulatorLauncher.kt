@@ -1,5 +1,6 @@
 package com.linuxthor.app.launcher
 
+import android.app.ActivityManager
 import android.app.ActivityOptions
 import android.content.ClipData
 import android.content.ComponentName
@@ -14,6 +15,25 @@ import com.linuxthor.app.data.EmulatorLaunchMode
 import com.linuxthor.app.data.EmulatorOption
 import com.linuxthor.app.data.GameItem
 import java.io.File
+import java.util.zip.ZipFile
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.contentOrNull
+import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
+
+data class RetroArchHistoryEntry(
+    val romPath: String,
+    val corePath: String,
+    val coreName: String
+)
+
+data class RetroArchHistorySnapshot(
+    val filePath: String?,
+    val lastModifiedMs: Long,
+    val fileLength: Long,
+    val topEntry: RetroArchHistoryEntry?
+)
 
 sealed class LaunchResult {
     data class Success(val message: String) : LaunchResult()
@@ -67,9 +87,11 @@ object EmulatorLauncher {
         val preferredUri = contentUri ?: safUri
 
         val candidateIntents = when (option.launchMode) {
-            EmulatorLaunchMode.RETROARCH -> listOf(
-                buildRetroArchIntent(context, pkg, option, canonicalFile)
-            )
+            EmulatorLaunchMode.RETROARCH -> {
+                // Ensure a previously hung RetroArch instance (e.g. from a missing core) is cleared first
+                clearHungBackgroundEmulator(context, option)
+                listOf(buildRetroArchIntent(context, pkg, option, canonicalFile))
+            }
             EmulatorLaunchMode.AZAHAR -> listOf(
                 buildAzaharIntent(pkg, canonicalFile, preferredUri)
             )
@@ -148,7 +170,23 @@ object EmulatorLauncher {
                 val appInfo = context.packageManager.getApplicationInfo(pkg, 0)
                 putExtra("APK", appInfo.sourceDir)
             }
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP
+            )
+        }
+    }
+
+    /**
+     * Requests Android to clean up a backgrounded/hung emulator process before relaunching
+     * so RetroArch does not ANR by delivering a new game Intent to a frozen Activity.
+     */
+    fun clearHungBackgroundEmulator(context: Context, option: EmulatorOption) {
+        val pkg = findInstalledPackage(context, option) ?: return
+        runCatching {
+            val am = context.getSystemService(Context.ACTIVITY_SERVICE) as? ActivityManager
+            am?.killBackgroundProcesses(pkg)
         }
     }
 
@@ -237,11 +275,21 @@ object EmulatorLauncher {
         if (file.length() == 0L) return true
         val ext = file.extension.lowercase()
         if (ext !in headeredRomExtensions) return false
-        return runCatching {
+        val zeroHeader = runCatching {
             val header = ByteArray(16)
             val read = file.inputStream().use { it.read(header) }
             read > 0 && header.take(read).all { it == 0.toByte() }
         }.getOrDefault(false)
+        if (zeroHeader) return true
+
+        // For ZIP archives, validate the Central Directory footer (<1ms) to catch
+        // interrupted/truncated transfers that start with "PK" but lack an archive ending.
+        if (ext == "zip") {
+            return runCatching {
+                ZipFile(file).use { zip -> zip.size() == 0 }
+            }.getOrDefault(true)
+        }
+        return false
     }
 
     /**
@@ -368,5 +416,106 @@ object EmulatorLauncher {
         } catch (_: Exception) {
             false
         }
+    }
+
+    private val historyJson = Json { ignoreUnknownKeys = true }
+
+    /**
+     * Locates RetroArch's builtin content history playlist on shared storage.
+     * RetroArch appends/updates this file only when a core successfully boots a ROM.
+     */
+    fun findRetroArchHistoryFile(): File? {
+        val extRoot = runCatching { Environment.getExternalStorageDirectory().absolutePath }
+            .getOrDefault("/storage/emulated/0")
+        val candidates = listOf(
+            File("$extRoot/RetroArch/playlists/builtin/content_history.lpl"),
+            File("$extRoot/RetroArch/content_history.lpl"),
+            File("/storage/emulated/0/RetroArch/playlists/builtin/content_history.lpl"),
+            File("/storage/emulated/0/RetroArch/content_history.lpl")
+        )
+        return candidates.firstOrNull { it.exists() && it.isFile && it.length() > 0L }
+    }
+
+    /**
+     * Parses RetroArch JSON playlist entries (content_history.lpl) into lightweight records.
+     */
+    fun parseRetroArchHistory(jsonContent: String, maxEntries: Int = 50): List<RetroArchHistoryEntry> {
+        if (jsonContent.isBlank()) return emptyList()
+        return runCatching {
+            val root = historyJson.parseToJsonElement(jsonContent).jsonObject
+            val items = root["items"]?.jsonArray ?: return emptyList()
+            items.take(maxEntries).mapNotNull { el ->
+                val obj = el.jsonObject
+                val path = obj["path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val corePath = obj["core_path"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                val coreName = obj["core_name"]?.jsonPrimitive?.contentOrNull?.trim().orEmpty()
+                if (path.isEmpty() && corePath.isEmpty()) null
+                else RetroArchHistoryEntry(romPath = path, corePath = corePath, coreName = coreName)
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    /**
+     * Captures a lightweight snapshot of RetroArch's content history before/after launch.
+     */
+    fun snapshotRetroArchHistory(historyFile: File? = findRetroArchHistoryFile()): RetroArchHistorySnapshot {
+        if (historyFile == null || !historyFile.exists() || !historyFile.isFile) {
+            return RetroArchHistorySnapshot(
+                filePath = null,
+                lastModifiedMs = 0L,
+                fileLength = 0L,
+                topEntry = null
+            )
+        }
+        val top = runCatching {
+            // Only read the first ~64 KB; the most recent item is always at index 0
+            val text = historyFile.readText()
+            parseRetroArchHistory(text, maxEntries = 1).firstOrNull()
+        }.getOrNull()
+        return RetroArchHistorySnapshot(
+            filePath = historyFile.absolutePath,
+            lastModifiedMs = historyFile.lastModified(),
+            fileLength = historyFile.length(),
+            topEntry = top
+        )
+    }
+
+    /**
+     * Returns true when RetroArch updated content_history.lpl with the launched ROM and core,
+     * confirming the core existed and booted the game.
+     */
+    fun didRetroArchLaunchSucceed(
+        before: RetroArchHistorySnapshot,
+        after: RetroArchHistorySnapshot,
+        romFileName: String,
+        expectedCoreFile: String?
+    ): Boolean {
+        val top = after.topEntry ?: return false
+        val historyUpdated = after.filePath != before.filePath ||
+            after.lastModifiedMs > before.lastModifiedMs ||
+            after.fileLength != before.fileLength ||
+            after.topEntry != before.topEntry
+        if (!historyUpdated) return false
+
+        val normalizedRom = romFileName.lowercase()
+        val romMatches = top.romPath.lowercase().endsWith(normalizedRom)
+        if (!romMatches) return false
+
+        val core = expectedCoreFile?.takeIf { it.isNotBlank() }?.lowercase() ?: return true
+        return top.corePath.lowercase().endsWith(core)
+    }
+
+    /**
+     * Returns lowercase libretro core filenames (e.g. "fbneo_libretro_android.so") that have
+     * already booted successfully on this device according to RetroArch's history.
+     */
+    fun findVerifiedRetroArchCores(historyFile: File? = findRetroArchHistoryFile()): Set<String> {
+        if (historyFile == null || !historyFile.exists() || !historyFile.isFile) return emptySet()
+        val entries = runCatching {
+            parseRetroArchHistory(historyFile.readText(), maxEntries = 100)
+        }.getOrDefault(emptyList())
+        return entries.mapNotNull { entry ->
+            entry.corePath.substringAfterLast('/').trim().lowercase().takeIf { it.endsWith(".so") }
+        }.toSet()
     }
 }

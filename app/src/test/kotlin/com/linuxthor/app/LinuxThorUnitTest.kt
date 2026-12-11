@@ -577,12 +577,157 @@ class LinuxThorUnitTest {
             val validChd = File(tempDir, "valid.chd").apply { writeBytes("MComprHD12345678".toByteArray()) }
             val zeroIso = File(tempDir, "padded.iso").apply { writeBytes(ByteArray(64)) }
             val emptyZip = File(tempDir, "empty.zip").apply { writeBytes(ByteArray(0)) }
+            val truncatedZip = File(tempDir, "truncated.zip").apply {
+                writeBytes("PK\u0003\u0004partial_data_without_central_directory".toByteArray())
+            }
+            val validZip = File(tempDir, "valid.zip").apply {
+                java.util.zip.ZipOutputStream(outputStream()).use { zos ->
+                    zos.putNextEntry(java.util.zip.ZipEntry("game.rom"))
+                    zos.write("ROMDATA".toByteArray())
+                    zos.closeEntry()
+                }
+            }
 
             assertTrue(com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(zeroChd))
             assertTrue(com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(emptyZip))
+            assertTrue(com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(truncatedZip))
+            assertEquals(false, com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(validZip))
             assertEquals(false, com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(validChd))
             // ISO9660 files legitimately begin with zero padding
             assertEquals(false, com.linuxthor.app.launcher.EmulatorLauncher.looksCorruptedOrEmpty(zeroIso))
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun emulatorLauncher_detectsRetroArchCoreSuccessAndVerifiedCores() {
+        val tempDir = createTempDirectory("linuxthor_ra_history_test").toFile()
+        try {
+            val historyFile = File(tempDir, "content_history.lpl")
+            historyFile.writeText(
+                """
+                {
+                  "version": "1.5",
+                  "items": [
+                    {
+                      "path": "/storage/emulated/0/Roms/snes/ActRaiser 2.zip",
+                      "core_path": "/data/user/0/com.retroarch.aarch64/cores/snes9x_libretro_android.so",
+                      "core_name": "Nintendo - SNES (Snes9x)"
+                    },
+                    {
+                      "path": "/storage/emulated/0/Roms/mame/aliens.zip",
+                      "core_path": "/data/user/0/com.retroarch.aarch64/cores/fbneo_libretro_android.so",
+                      "core_name": "Arcade (FinalBurn Neo)"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+
+            val before = com.linuxthor.app.launcher.EmulatorLauncher.snapshotRetroArchHistory(historyFile)
+            val verified = com.linuxthor.app.launcher.EmulatorLauncher.findVerifiedRetroArchCores(historyFile)
+            assertTrue("snes9x_libretro_android.so" in verified)
+            assertTrue("fbneo_libretro_android.so" in verified)
+            assertEquals(false, "mamearcade_libretro_android.so" in verified)
+
+            // Unchanged history after launching MAME Current -> missing/incompatible core detected
+            val afterFailed = com.linuxthor.app.launcher.EmulatorLauncher.snapshotRetroArchHistory(historyFile)
+            assertEquals(
+                false,
+                com.linuxthor.app.launcher.EmulatorLauncher.didRetroArchLaunchSucceed(
+                    before = before,
+                    after = afterFailed,
+                    romFileName = "aliens.zip",
+                    expectedCoreFile = "mamearcade_libretro_android.so"
+                )
+            )
+
+            // Updated history with FinalBurn Neo at top -> confirmed successful boot
+            historyFile.writeText(
+                """
+                {
+                  "version": "1.5",
+                  "items": [
+                    {
+                      "path": "/storage/emulated/0/Roms/mame/aliens.zip",
+                      "core_path": "/data/user/0/com.retroarch.aarch64/cores/fbneo_libretro_android.so",
+                      "core_name": "Arcade (FinalBurn Neo)"
+                    }
+                  ]
+                }
+                """.trimIndent()
+            )
+            historyFile.setLastModified(before.lastModifiedMs + 2_000L)
+            val afterSuccess = com.linuxthor.app.launcher.EmulatorLauncher.snapshotRetroArchHistory(historyFile)
+            assertTrue(
+                com.linuxthor.app.launcher.EmulatorLauncher.didRetroArchLaunchSucceed(
+                    before = before,
+                    after = afterSuccess,
+                    romFileName = "aliens.zip",
+                    expectedCoreFile = "fbneo_libretro_android.so"
+                )
+            )
+            // Mismatched core name must still fail
+            assertEquals(
+                false,
+                com.linuxthor.app.launcher.EmulatorLauncher.didRetroArchLaunchSucceed(
+                    before = before,
+                    after = afterSuccess,
+                    romFileName = "aliens.zip",
+                    expectedCoreFile = "mamearcade_libretro_android.so"
+                )
+            )
+        } finally {
+            tempDir.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun biosChecker_detectsMissingNeoGeoAndPsxBiosAndProvidesPlatformHints() {
+        val tempDir = createTempDirectory("linuxthor_bios_test").toFile()
+        try {
+            val mameDir = File(tempDir, "mame").apply { mkdirs() }
+            val raSystem = File(tempDir, "ra_system").apply { mkdirs() }
+            val neoGeoFile = File(mameDir, "sonicwi2.zip").apply { writeBytes("PK\u0003\u0004test".toByteArray()) }
+            val normalMameFile = File(mameDir, "aliens.zip").apply { writeBytes("PK\u0003\u0004test".toByteArray()) }
+
+            val fbneo = PlatformRegistry.findById("mame")!!.emulators.first { it.id == "ra_fbneo" }
+            val neoGeoGame = com.linuxthor.app.data.GameItem(
+                id = "mame::${neoGeoFile.absolutePath}",
+                platformId = "mame",
+                filePath = neoGeoFile.absolutePath,
+                fileName = neoGeoFile.name,
+                cleanTitle = "Aero Fighters 2 / Sonic Wings 2",
+                fileSizeBytes = neoGeoFile.length()
+            )
+            val aliensGame = com.linuxthor.app.data.GameItem(
+                id = "mame::${normalMameFile.absolutePath}",
+                platformId = "mame",
+                filePath = normalMameFile.absolutePath,
+                fileName = normalMameFile.name,
+                cleanTitle = "Aliens",
+                fileSizeBytes = normalMameFile.length()
+            )
+
+            // Non-Neo-Geo arcade game should not trigger Neo Geo BIOS warning
+            assertEquals(null, com.linuxthor.app.data.BiosChecker.checkBeforeLaunch(aliensGame, fbneo, raSystem))
+
+            // Neo Geo game without neogeo.zip should trigger Missing Neo Geo BIOS prompt
+            val missing = com.linuxthor.app.data.BiosChecker.checkBeforeLaunch(neoGeoGame, fbneo, raSystem)
+            assertNotNull(missing)
+            assertTrue(missing!!.requiredFiles.contains("neogeo.zip"))
+
+            // Adding neogeo.zip clears the warning
+            File(mameDir, "neogeo.zip").writeBytes("PK\u0003\u0004bios".toByteArray())
+            assertEquals(null, com.linuxthor.app.data.BiosChecker.checkBeforeLaunch(neoGeoGame, fbneo, raSystem))
+
+            // Platform hints exist for emulator-managed platforms (PS2, Switch, 3DS, Wii U, PS3)
+            assertNotNull(com.linuxthor.app.data.BiosChecker.biosHintForPlatform("ps2"))
+            assertNotNull(com.linuxthor.app.data.BiosChecker.biosHintForPlatform("switch"))
+            assertNotNull(com.linuxthor.app.data.BiosChecker.biosHintForPlatform("n3ds"))
+            assertNotNull(com.linuxthor.app.data.BiosChecker.biosHintForPlatform("wiiu"))
+            assertNotNull(com.linuxthor.app.data.BiosChecker.biosHintForPlatform("ps3"))
         } finally {
             tempDir.deleteRecursively()
         }

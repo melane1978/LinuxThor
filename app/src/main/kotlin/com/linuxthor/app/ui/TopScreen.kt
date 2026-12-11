@@ -29,8 +29,10 @@ import androidx.compose.foundation.lazy.grid.itemsIndexed
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
@@ -49,7 +51,6 @@ import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
-import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -59,7 +60,9 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -292,7 +295,7 @@ fun TopScreen(
             )
         }
 
-        // Corrupted/incomplete ROM delete confirmation dialog
+        // Corrupted/incomplete ROM delete confirmation dialog (single game on launch)
         state.corruptedRomTarget?.let { target ->
             CorruptedRomDialog(
                 game = target,
@@ -300,7 +303,279 @@ fun TopScreen(
                 onConfirmDelete = { viewModel.deleteCorruptedRom(target) }
             )
         }
+
+        // Bulk corrupted ROM cleanup confirmation dialog (after Rescan ROMs)
+        if (state.corruptedRescanTargets.isNotEmpty()) {
+            CorruptedRescanDialog(
+                corruptedGames = state.corruptedRescanTargets,
+                onKeepAll = { viewModel.dismissCorruptedRescanPrompt() },
+                onRemoveAll = { viewModel.deleteCorruptedRescanFiles() }
+            )
+        }
+
+        // Missing BIOS / Keys pre-launch warning dialog
+        state.missingBiosPrompt?.let { prompt ->
+            MissingBiosDialog(
+                prompt = prompt,
+                onCancel = { viewModel.dismissMissingBiosPrompt() },
+                onLaunchAnyway = { viewModel.launchGameIgnoringBiosWarning(prompt.game) }
+            )
+        }
+
+        // Wrong core / rapid emulator exit troubleshooting dialog
+        state.launchTroubleshootPrompt?.let { prompt ->
+            LaunchTroubleshootDialog(
+                prompt = prompt,
+                onDismiss = { viewModel.dismissLaunchTroubleshootPrompt() },
+                onSelectAlternative = { option, applyToPlatform ->
+                    viewModel.switchEmulatorAndRelaunch(
+                        game = prompt.game,
+                        newOption = option,
+                        applyToWholePlatform = applyToPlatform
+                    )
+                }
+            )
+        }
     }
+}
+
+@Composable
+private fun LaunchTroubleshootDialog(
+    prompt: com.linuxthor.app.state.LaunchTroubleshootPrompt,
+    onDismiss: () -> Unit,
+    onSelectAlternative: (com.linuxthor.app.data.EmulatorOption, Boolean) -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    var applyToPlatform by remember(prompt.game.id) { mutableStateOf(true) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        containerColor = palette.surface,
+        titleContentColor = palette.warning,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = if (prompt.isRetroArchCoreIssue) "Wrong or Missing Core?" else "Game Didn't Boot?",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = prompt.reasonMessage,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+                if (prompt.alternatives.isNotEmpty()) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val scopeItems = listOf(
+                            true to "All ${prompt.platformShortName}",
+                            false to "This game only"
+                        )
+                        scopeItems.forEach { (isPlatformScope, label) ->
+                            val selected = applyToPlatform == isPlatformScope
+                            Surface(
+                                onClick = { applyToPlatform = isPlatformScope },
+                                shape = RoundedCornerShape(8.dp),
+                                color = if (selected) palette.accent.copy(alpha = 0.2f) else palette.surfaceElevated,
+                                border = BorderStroke(
+                                    1.dp,
+                                    if (selected) palette.accent else palette.border
+                                ),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Text(
+                                    text = label,
+                                    style = MaterialTheme.typography.labelMedium,
+                                    fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium,
+                                    color = if (selected) palette.accent else palette.textSecondary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp)
+                                )
+                            }
+                        }
+                    }
+
+                    prompt.alternatives.forEachIndexed { idx, suggestion ->
+                        val opt = suggestion.option
+                        val isPrimary = idx == 0
+                        val (primaryLabel, subtitleLabel) = when {
+                            opt.displayName.startsWith("RetroArch 64 (") && opt.displayName.endsWith(")") ->
+                                opt.displayName.removePrefix("RetroArch 64 (").removeSuffix(")") to "RetroArch 64"
+                            opt.displayName.startsWith("RetroArch (") && opt.displayName.endsWith(")") ->
+                                opt.displayName.removePrefix("RetroArch (").removeSuffix(")") to "RetroArch"
+                            else -> opt.displayName to null
+                        }
+                        Button(
+                            onClick = { onSelectAlternative(opt, applyToPlatform) },
+                            modifier = Modifier.fillMaxWidth(),
+                            contentPadding = PaddingValues(horizontal = 14.dp, vertical = 10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isPrimary) palette.accent else palette.surfaceElevated,
+                                contentColor = if (isPrimary) Color.Black else palette.textPrimary
+                            ),
+                            shape = RoundedCornerShape(10.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Column(modifier = Modifier.weight(1f)) {
+                                    Text(
+                                        text = primaryLabel,
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis
+                                    )
+                                    if (subtitleLabel != null) {
+                                        Text(
+                                            text = subtitleLabel,
+                                            style = MaterialTheme.typography.labelSmall,
+                                            color = if (isPrimary) Color.Black.copy(alpha = 0.7f) else palette.textSecondary,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                }
+                                if (suggestion.isVerifiedOnDevice) {
+                                    Text(
+                                        text = "✓ Verified",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPrimary) Color(0xFF064E3B) else palette.success,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                } else if (opt.isRecommended) {
+                                    Text(
+                                        text = "★ Best",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        fontWeight = FontWeight.Bold,
+                                        color = if (isPrimary) Color.Black else palette.warning,
+                                        modifier = Modifier.padding(start = 8.dp)
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+                if (!prompt.biosHint.isNullOrBlank()) {
+                    Surface(
+                        color = palette.surfaceElevated,
+                        shape = RoundedCornerShape(8.dp),
+                        border = BorderStroke(1.dp, palette.border),
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Text(
+                            text = prompt.biosHint,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp)
+                        )
+                    }
+                }
+            }
+        },
+        confirmButton = {},
+        dismissButton = {
+            OutlinedButton(
+                onClick = onDismiss,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Text("Dismiss", color = palette.textPrimary)
+            }
+        }
+    )
+}
+
+@Composable
+private fun MissingBiosDialog(
+    prompt: com.linuxthor.app.data.MissingBiosPrompt,
+    onCancel: () -> Unit,
+    onLaunchAnyway: () -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = palette.surface,
+        titleContentColor = palette.warning,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = prompt.title,
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = prompt.explanation,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+                Surface(
+                    color = palette.surfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = "Required: ${prompt.requiredFiles.joinToString(", ")}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.warning
+                        )
+                        Text(
+                            text = "Folder: ${prompt.expectedLocations.joinToString(" or ")}",
+                            style = MaterialTheme.typography.labelSmall,
+                            fontFamily = FontFamily.Monospace,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onCancel,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Text("Cancel", color = palette.textPrimary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onLaunchAnyway,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.accent,
+                    contentColor = Color.Black
+                )
+            ) {
+                Text("Launch Anyway", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
 }
 
 @Composable
@@ -346,6 +621,112 @@ private fun CorruptedRomDialog(
                 )
             ) {
                 Text("Remove File", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun CorruptedRescanDialog(
+    corruptedGames: List<GameItem>,
+    onKeepAll: () -> Unit,
+    onRemoveAll: () -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    val byPlatform = remember(corruptedGames) {
+        corruptedGames.groupBy { it.platformId }
+            .entries
+            .sortedByDescending { it.value.size }
+            .joinToString(" • ") { (pid, list) ->
+                val short = PlatformRegistry.findById(pid)?.shortName ?: pid.uppercase()
+                "$short: ${list.size}"
+            }
+    }
+    val previewLimit = 25
+    val previewItems = remember(corruptedGames) { corruptedGames.take(previewLimit) }
+    val remainingCount = (corruptedGames.size - previewItems.size).coerceAtLeast(0)
+
+    AlertDialog(
+        onDismissRequest = onKeepAll,
+        containerColor = palette.surface,
+        titleContentColor = palette.danger,
+        textContentColor = palette.textPrimary,
+        title = {
+            Text(
+                text = "Corrupted ROMs Found (${corruptedGames.size})",
+                style = MaterialTheme.typography.titleMedium,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Text(
+                    text = "Rescan found ${corruptedGames.size} empty, zero-filled, or truncated ROM file(s). Do you want to delete them from storage?",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textSecondary
+                )
+                Surface(
+                    color = palette.surfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        Text(
+                            text = byPlatform,
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = palette.warning
+                        )
+                        previewItems.forEach { game ->
+                            Text(
+                                text = "• ${game.fileName}",
+                                style = MaterialTheme.typography.labelSmall,
+                                fontFamily = FontFamily.Monospace,
+                                color = palette.textSecondary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                        if (remainingCount > 0) {
+                            Text(
+                                text = "... and $remainingCount more",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        }
+                    }
+                }
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onKeepAll,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Text("Keep All", color = palette.textPrimary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onRemoveAll,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.danger,
+                    contentColor = Color.White
+                )
+            ) {
+                Text(
+                    text = "Remove ${corruptedGames.size} Files",
+                    fontWeight = FontWeight.Bold
+                )
             }
         }
     )
