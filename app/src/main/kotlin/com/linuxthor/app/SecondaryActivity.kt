@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.linuxthor.app.player.BuiltInRetroActivity
 import com.linuxthor.app.state.ControlScreen
 import com.linuxthor.app.state.ThorViewModel
 import com.linuxthor.app.ui.BottomScreen
@@ -97,8 +98,13 @@ class SecondaryActivity : ComponentActivity() {
                     NowPlayingScreen(
                         state = state,
                         viewModel = viewModel,
+                        onOpenApps = { viewModel.openBottomAppsDuringGame() },
                         onOpenMenu = { viewModel.setShowBottomMenuDuringGame(true) },
                         onToggleOledBlackout = { viewModel.setOledBlackout(it) },
+                        onToggleGameMenu = { BuiltInRetroActivity.toggleGameMenu() },
+                        onQuickSave = { BuiltInRetroActivity.triggerQuickSave() },
+                        onQuickLoad = { BuiltInRetroActivity.triggerQuickLoad() },
+                        onCloseGame = ::closeRunningGame,
                         onReturnHome = ::bringTopLauncherToFront
                     )
                 } else {
@@ -174,6 +180,15 @@ class SecondaryActivity : ComponentActivity() {
             .onFailure { runCatching { startActivity(intent) } }
     }
 
+    /** Closes the active built-in game (saving SRAM) or returns the top screen to LinuxThor. */
+    private fun closeRunningGame() {
+        val closedBuiltIn = BuiltInRetroActivity.closeActiveGame()
+        viewModel.clearActiveSession()
+        if (!closedBuiltIn) {
+            bringTopLauncherToFront()
+        }
+    }
+
     private fun openDefaultHomeSettings() {
         val intent = Intent(Settings.ACTION_HOME_SETTINGS).apply {
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
@@ -230,6 +245,14 @@ class SecondaryActivity : ComponentActivity() {
                 activeRef = null
                 resumedDisplayId = null
             }
+        }
+
+        fun currentDisplayId(): Int? {
+            val instance = activeRef?.get()
+            if (instance != null && !instance.isFinishing && !instance.isDestroyed) {
+                instance.display?.displayId?.let { return it }
+            }
+            return resumedDisplayId
         }
 
         fun isResumedOnDisplay(displayId: Int): Boolean {

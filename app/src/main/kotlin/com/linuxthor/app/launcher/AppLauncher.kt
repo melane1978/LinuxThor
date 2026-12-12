@@ -64,11 +64,15 @@ object AppLauncher {
         return bitmap
     }
 
-    fun launchApp(context: Context, packageName: String): Boolean {
+    fun launchApp(
+        context: Context,
+        packageName: String,
+        targetDisplayId: Int = Display.DEFAULT_DISPLAY
+    ): Boolean {
         return try {
             val intent = context.packageManager.getLaunchIntentForPackage(packageName) ?: return false
             intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-            val options = ActivityOptions.makeBasic().setLaunchDisplayId(Display.DEFAULT_DISPLAY)
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId)
             try {
                 context.startActivity(intent, options.toBundle())
             } catch (_: Exception) {

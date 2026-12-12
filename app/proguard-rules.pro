@@ -20,3 +20,6 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 -keep class com.linuxthor.app.data.** { *; }
+
+# Keep LibretroDroid classes & JNI callbacks for built-in Thor Engine
+-keep class com.swordfish.libretrodroid.** { *; }

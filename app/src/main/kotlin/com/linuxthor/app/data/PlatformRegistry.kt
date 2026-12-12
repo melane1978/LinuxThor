@@ -7,6 +7,23 @@ object PlatformRegistry {
 
     private const val RETROARCH_DOWNLOAD_URL = "https://www.retroarch.com/?page=platforms"
 
+    private fun thorBuiltIn(
+        id: String,
+        name: String,
+        coreSo: String,
+        isRecommended: Boolean = true,
+        recommendationReason: String = "Built-in Thor Engine: zero setup, auto-saves & unified controls"
+    ) = EmulatorOption(
+        id = id,
+        displayName = "Thor Engine ($name)",
+        packageNames = emptyList(),
+        retroArchCore = coreSo,
+        launchMode = EmulatorLaunchMode.BUILT_IN_LIBRETRO,
+        isRecommended = isRecommended,
+        recommendationReason = recommendationReason,
+        downloadUrl = "https://github.com/melane1978/LinuxThor/releases"
+    )
+
     private fun retroArch64(
         id: String,
         name: String,
@@ -203,11 +220,16 @@ object PlatformRegistry {
             libretroSystemName = "Nintendo - Nintendo 64",
             emuGenWikiSlug = "Nintendo_64_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_mupen64",
+                    "Mupen64Plus-Next",
+                    "libmupen64plus_next_gles3_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_mupen64",
                     "Mupen64Plus-Next",
                     "mupen64plus_next_gles3_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Best N64 core: high accuracy, upscaling & RetroAchievements"
                 ),
                 retroArchStd("ra_mupen64_std", "Mupen64Plus-Next", "mupen64plus_next_gles3_libretro_android.so"),
@@ -233,11 +255,16 @@ object PlatformRegistry {
             libretroSystemName = "Nintendo - Super Nintendo Entertainment System",
             emuGenWikiSlug = "Super_Nintendo_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_snes9x",
+                    "Snes9x",
+                    "libsnes9x_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_snes9x",
                     "Snes9x",
                     "snes9x_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Fast, rock-solid SNES compatibility with low input lag"
                 ),
                 retroArchStd("ra_snes9x_std", "Snes9x", "snes9x_libretro_android.so"),
@@ -254,11 +281,16 @@ object PlatformRegistry {
             libretroSystemName = "Nintendo - Nintendo Entertainment System",
             emuGenWikiSlug = "Nintendo_Entertainment_System_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_fceumm",
+                    "FCEUmm",
+                    "libfceumm_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_fceumm",
                     "FCEUmm",
                     "fceumm_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Broadest NES mapper support & great ROM hack compatibility"
                 ),
                 retroArchStd("ra_fceumm_std", "FCEUmm", "fceumm_libretro_android.so"),
@@ -275,11 +307,16 @@ object PlatformRegistry {
             libretroSystemName = "Nintendo - Game Boy Advance",
             emuGenWikiSlug = "Game_Boy_Advance_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_mgba",
+                    "mGBA",
+                    "libmgba_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_mgba",
                     "mGBA",
                     "mgba_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Most accurate GBA core with fast-forward & shader support"
                 ),
                 retroArchStd("ra_mgba_std", "mGBA", "mgba_libretro_android.so")
@@ -295,11 +332,16 @@ object PlatformRegistry {
             libretroSystemName = "Nintendo - Game Boy Color",
             emuGenWikiSlug = "Game_Boy/Game_Boy_Color_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_gambatte",
+                    "Gambatte",
+                    "libgambatte_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_gambatte",
                     "Gambatte",
                     "gambatte_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Cycle-accurate GB/GBC core with custom color palettes"
                 ),
                 retroArchStd("ra_gambatte_std", "Gambatte", "gambatte_libretro_android.so"),
@@ -316,11 +358,16 @@ object PlatformRegistry {
             libretroSystemName = "Sega - Mega Drive - Genesis",
             emuGenWikiSlug = "Sega_Genesis_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_genesisplus",
+                    "Genesis Plus GX",
+                    "libgenesis_plus_gx_libretro_android.so"
+                ),
                 retroArch64(
                     "ra_genesisplus",
                     "Genesis Plus GX",
                     "genesis_plus_gx_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Top accuracy for Genesis/Mega Drive & ROM hacks"
                 ),
                 retroArchStd("ra_genesisplus_std", "Genesis Plus GX", "genesis_plus_gx_libretro_android.so")
@@ -336,11 +383,23 @@ object PlatformRegistry {
             libretroSystemName = "MAME",
             emuGenWikiSlug = "Arcade_emulators",
             emulators = listOf(
+                thorBuiltIn(
+                    "thor_fbneo",
+                    "FinalBurn Neo",
+                    "libfbneo_libretro_android.so"
+                ),
+                thorBuiltIn(
+                    "thor_mame2003",
+                    "MAME 2003-Plus",
+                    "libmame2003_plus_libretro_android.so",
+                    isRecommended = false,
+                    recommendationReason = "Built-in MAME 2003-Plus core for older MAME 0.78 ROM sets"
+                ),
                 retroArch64(
                     "ra_mame",
                     "MAME Current",
                     "mamearcade_libretro_android.so",
-                    isRecommended = true,
+                    isRecommended = false,
                     recommendationReason = "Best modern MAME core on 64-bit ARM"
                 ),
                 retroArch64("ra_mame2003", "MAME 2003-Plus", "mame2003_plus_libretro_android.so"),
@@ -655,5 +714,31 @@ object PlatformRegistry {
         return mergedPlatforms.firstOrNull { spec ->
             spec.folderAliases.any { it.equals(normalized, ignoreCase = true) }
         }
+    }
+
+    private val emulatorKeywords = listOf(
+        "emu", "retroarch", "libretro", "dolphin", "azahar", "citra", "lime3ds",
+        "melonds", "drastic", "ppsspp", "duckstation", "aethersx", "nethersx",
+        "cemu", "flycast", "redream", "mupen", "m64plus", "pizzaboy", "pizza boy",
+        "lemuroid", "myboy", "my boy", "myoldboy", "snes9x", "epsxe", "fpse",
+        "rpcs", "aps3e", "yuzu", "sudachi", "citron", "eden", "vita3k", "dosbox",
+        "scummvm", "mame", "fbneo", "winlator", "gamehub", "yabasanshiro", "skyemu", "desmume"
+    )
+
+    /**
+     * Heuristic filter to surface emulator apps first in the Bind picker (excluding LinuxThor itself).
+     */
+    fun isLikelyEmulatorApp(packageName: String, label: String): Boolean {
+        val pkg = packageName.trim().lowercase()
+        if (pkg.isBlank() || pkg.startsWith("com.linuxthor.")) return false
+
+        val knownPackages = mergedPlatforms.asSequence()
+            .flatMap { it.emulators.asSequence() }
+            .flatMap { it.packageNames.asSequence() }
+            .any { it.equals(pkg, ignoreCase = true) }
+        if (knownPackages) return true
+
+        val lbl = label.trim().lowercase()
+        return emulatorKeywords.any { kw -> pkg.contains(kw) || lbl.contains(kw) }
     }
 }

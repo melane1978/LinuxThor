@@ -10,14 +10,17 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.os.Environment
 import android.os.PowerManager
+import android.view.Display
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
+import com.linuxthor.app.SecondaryActivity
 import com.linuxthor.app.data.ArtworkRepository
 import com.linuxthor.app.data.ArtworkSyncOutcome
 import com.linuxthor.app.data.BiosCheckState
 import com.linuxthor.app.data.BiosChecker
 import com.linuxthor.app.data.BottomPod
+import com.linuxthor.app.data.CoreUpdateStatus
 import com.linuxthor.app.data.CustomConfigRepository
 import com.linuxthor.app.data.CustomEmulatorConfig
 import com.linuxthor.app.data.EmulatorAdvisorCache
@@ -28,6 +31,7 @@ import com.linuxthor.app.data.GitHubReleaseSnapshot
 import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
 import com.linuxthor.app.data.InstalledAppInfo
+import com.linuxthor.app.data.LibretroCoreRepository
 import com.linuxthor.app.data.LinuxThemePreset
 import com.linuxthor.app.data.MameNameCatalog
 import com.linuxthor.app.data.MissingBiosPrompt
@@ -84,7 +88,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.2.6",
+    val currentVersion: String = "1.3.0",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -139,6 +143,7 @@ data class ThorUiState(
     val settings: UserSettings = UserSettings(),
     val activePod: BottomPod = BottomPod.HOME,
     val activeControlScreen: ControlScreen = ControlScreen.TOP,
+    val appLaunchTargetScreen: ControlScreen = ControlScreen.TOP,
     val settingsSubTab: Int = 0,
     val settingsFocusIndex: Int = 0,
     val lastBoundPlatformId: String? = null,
@@ -160,6 +165,7 @@ data class ThorUiState(
     val lastBiosCheckSummary: String? = null,
     val biosStatusReport: List<PlatformBiosStatus> = emptyList(),
     val emulatorAdvisor: EmulatorAdvisorState = EmulatorAdvisorState(),
+    val bundledCoreStatuses: List<CoreUpdateStatus> = emptyList(),
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
     val topScreenResumed: Boolean = true,
@@ -349,6 +355,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun loadCachedEmulatorAdvisor() {
         viewModelScope.launch(Dispatchers.IO) {
+            val localCores = LibretroCoreRepository.loadLocalStatuses(appContext)
             val cached = EmulatorAdvisorRepository.loadCache(appContext.cacheDir)
             if (cached.picksByPlatform.isNotEmpty() || cached.releasesByRepo.isNotEmpty()) {
                 val summary = buildString {
@@ -359,8 +366,13 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }.ifBlank { null }
                 _uiState.update {
-                    it.copy(emulatorAdvisor = it.emulatorAdvisor.copy(cache = cached, statusText = summary))
+                    it.copy(
+                        emulatorAdvisor = it.emulatorAdvisor.copy(cache = cached, statusText = summary),
+                        bundledCoreStatuses = localCores
+                    )
                 }
+            } else if (localCores.isNotEmpty()) {
+                _uiState.update { it.copy(bundledCoreStatuses = localCores) }
             }
         }
     }
@@ -466,7 +478,16 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun onPauseActivity() {
         pendingLaunchCheck = pendingLaunchCheck?.copy(leftAppToEmulator = true)
-        _uiState.update { it.copy(topScreenResumed = false) }
+        _uiState.update {
+            it.copy(
+                topScreenResumed = false,
+                appLaunchTargetScreen = if (it.secondaryDisplayConnected && !it.settings.singleScreenMode) {
+                    ControlScreen.BOTTOM
+                } else {
+                    ControlScreen.TOP
+                }
+            )
+        }
         feedback.pauseBgm()
     }
 
@@ -479,6 +500,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         val pending = pendingLaunchCheck ?: return
         if (!pending.leftAppToEmulator) return
         pendingLaunchCheck = null
+        if (pending.option.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO) return
 
         val elapsedMs = System.currentTimeMillis() - pending.launchedAtMs
         if (elapsedMs < 700L) return
@@ -568,6 +590,24 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(oledBlackout = enabled) }
     }
 
+    fun setHideDuplicateRoms(enabled: Boolean) {
+        updateSettings { it.copy(hideDuplicateRoms = enabled) }
+        rescanLibrary(userTriggered = true)
+    }
+
+    fun clearActiveSession() {
+        pendingLaunchCheck = null
+        _uiState.update {
+            it.copy(
+                activeGameSession = null,
+                activeAppName = null,
+                activeAppPackage = null,
+                showBottomMenuDuringGame = false,
+                oledBlackout = false
+            )
+        }
+    }
+
     fun setSecondaryDisplayConnected(connected: Boolean) {
         _uiState.update {
             it.copy(
@@ -584,9 +624,26 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         } else {
             screen
         }
-        if (state.activeControlScreen != resolved) {
-            _uiState.update { it.copy(activeControlScreen = resolved) }
+        val nextTarget = if (resolved == ControlScreen.TOP) ControlScreen.TOP else state.appLaunchTargetScreen
+        if (state.activeControlScreen != resolved || state.appLaunchTargetScreen != nextTarget) {
+            _uiState.update {
+                it.copy(
+                    activeControlScreen = resolved,
+                    appLaunchTargetScreen = nextTarget
+                )
+            }
         }
+    }
+
+    fun setAppLaunchTargetScreen(screen: ControlScreen) {
+        triggerNavFeedback()
+        val state = _uiState.value
+        val resolved = if (!state.secondaryDisplayConnected || state.settings.singleScreenMode) {
+            ControlScreen.TOP
+        } else {
+            screen
+        }
+        _uiState.update { it.copy(appLaunchTargetScreen = resolved) }
     }
 
     fun setSettingsSubTab(tabIndex: Int) {
@@ -654,7 +711,11 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             val customCfg = CustomConfigRepository.load(roots, fallbackDir = appContext.filesDir)
             PlatformRegistry.applyCustomConfig(customCfg)
             val cfgPath = CustomConfigRepository.resolveConfigFile(roots, fallbackDir = appContext.filesDir).absolutePath
-            val scanned = RomScanner.scan(roots, currentSettings.hiddenGameIds)
+            val scanned = RomScanner.scan(
+                rootPaths = roots,
+                hiddenIds = currentSettings.hiddenGameIds,
+                deduplicate = currentSettings.hideDuplicateRoms
+            )
 
             // Pick a platform that actually has games if the current one is empty
             val currentPid = _uiState.value.selectedPlatformId
@@ -1264,7 +1325,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         if (state.activePod == BottomPod.HOME || state.activePod == BottomPod.SETTINGS) {
             val topApps = state.topDesktopApps
             val app = topApps.getOrNull(state.selectedAppIndex.coerceIn(0, (topApps.size - 1).coerceAtLeast(0))) ?: return
-            launchAndroidApp(app.packageName, app.label)
+            launchAndroidApp(app.packageName, app.label, forceTopDisplay = true)
         } else {
             val game = state.selectedGame ?: return
             launchGame(game)
@@ -1516,22 +1577,58 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    fun launchAndroidApp(packageName: String, label: String) {
-        triggerConfirmFeedback()
-        val ok = AppLauncher.launchApp(appContext, packageName)
-        if (ok) {
-            _uiState.update {
-                it.copy(
-                    activeGameSession = null,
-                    activeAppName = label,
-                    activeAppPackage = packageName,
-                    activeAppStartedAtMs = System.currentTimeMillis(),
-                    showBottomMenuDuringGame = false,
-                    oledBlackout = false
-                )
-            }
+    /**
+     * Switches the bottom display directly to the Apps grid while a game stays active on top.
+     */
+    fun openBottomAppsDuringGame() {
+        triggerNavFeedback()
+        _uiState.update {
+            it.copy(
+                activePod = BottomPod.HOME,
+                appLaunchTargetScreen = ControlScreen.BOTTOM,
+                showBottomMenuDuringGame = true,
+                oledBlackout = false
+            )
         }
-        postStatus(if (ok) "Opening $label..." else "Could not open $label")
+    }
+
+    fun launchAndroidApp(packageName: String, label: String, forceTopDisplay: Boolean = false) {
+        triggerConfirmFeedback()
+        val state = _uiState.value
+        val shouldUseBottom = !forceTopDisplay &&
+            state.secondaryDisplayConnected &&
+            !state.settings.singleScreenMode &&
+            state.appLaunchTargetScreen == ControlScreen.BOTTOM
+        val bottomDisplayId = if (shouldUseBottom) SecondaryActivity.currentDisplayId() else null
+        val targetDisplayId = bottomDisplayId?.takeIf { it != Display.DEFAULT_DISPLAY } ?: Display.DEFAULT_DISPLAY
+
+        val ok = AppLauncher.launchApp(appContext, packageName, targetDisplayId)
+        if (ok) {
+            if (targetDisplayId != Display.DEFAULT_DISPLAY) {
+                // Keep top-screen launcher or game session intact when opening an app on bottom display
+                _uiState.update {
+                    it.copy(
+                        showBottomMenuDuringGame = false,
+                        oledBlackout = false
+                    )
+                }
+                postStatus("Opening $label on bottom screen...")
+            } else {
+                _uiState.update {
+                    it.copy(
+                        activeGameSession = null,
+                        activeAppName = label,
+                        activeAppPackage = packageName,
+                        activeAppStartedAtMs = System.currentTimeMillis(),
+                        showBottomMenuDuringGame = false,
+                        oledBlackout = false
+                    )
+                }
+                postStatus("Opening $label on top screen...")
+            }
+        } else {
+            postStatus("Could not open $label")
+        }
     }
 
     fun toggleFavorite(game: GameItem) {
@@ -1592,15 +1689,19 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                     rawSpec,
                     cachedPicks[rawSpec.id.lowercase()]
                 )
+                val builtInTop = spec.recommendedEmulator()
+                    ?.takeIf { it.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO }
+                    ?.takeIf { EmulatorLauncher.findInstalledPackage(appContext, it) != null }
                 val onlineRecId = cachedPicks[spec.id.lowercase()]?.recommendedId?.takeIf { it.isNotBlank() }
                 val onlineRec = onlineRecId?.let { id -> spec.emulators.firstOrNull { it.id == id } }
-                val best = if (onlineRec != null && EmulatorLauncher.findInstalledPackage(appContext, onlineRec) != null) {
-                    onlineRec
-                } else {
-                    spec.bestInstalledEmulator { emu ->
-                        EmulatorLauncher.findInstalledPackage(appContext, emu) != null
+                val best = builtInTop
+                    ?: if (onlineRec != null && EmulatorLauncher.findInstalledPackage(appContext, onlineRec) != null) {
+                        onlineRec
+                    } else {
+                        spec.bestInstalledEmulator { emu ->
+                            EmulatorLauncher.findInstalledPackage(appContext, emu) != null
+                        }
                     }
-                }
                 if (best != null) {
                     newOverrides[spec.id] = best.id
                 }
@@ -1652,8 +1753,11 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 platforms = targetPlatforms,
                 forceRefresh = true
             )
+            val coreStatuses = LibretroCoreRepository.checkOnlineUpdates(appContext)
+            val coreUpdates = coreStatuses.count { it.updateAvailable }
+            val coresChecked = coreStatuses.count { it.remoteDate != null }
 
-            val summary = when {
+            val baseSummary = when {
                 result.communitySynced && result.githubSyncedCount > 0 ->
                     "Online check OK: community picks (${result.cache.feedUpdated.ifBlank { "latest" }}) + ${result.githubSyncedCount} live GitHub releases"
                 result.githubSyncedCount > 0 ->
@@ -1665,6 +1769,11 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 result.rateLimited -> "GitHub API rate limit reached — showing cached/built-in picks"
                 else -> "Offline or unreachable — showing cached/built-in recommendations"
             }
+            val summary = when {
+                coreUpdates > 0 -> "$baseSummary • $coreUpdates Libretro core update(s)"
+                coresChecked > 0 -> "$baseSummary • $coresChecked/${coreStatuses.size} Thor cores up to date"
+                else -> baseSummary
+            }
 
             _uiState.update {
                 it.copy(
@@ -1672,7 +1781,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                         isChecking = false,
                         statusText = summary,
                         cache = result.cache
-                    )
+                    ),
+                    bundledCoreStatuses = coreStatuses
                 )
             }
             postStatus(summary)
@@ -1840,6 +1950,54 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
             postStatus("Bound ${app.label} to ${platformId.uppercase()}")
+        }
+    }
+
+    /**
+     * Binds one of the bundled Thor Engine Libretro cores to any console platform.
+     * Reuses an existing built-in Thor Engine entry if the platform already includes that core.
+     */
+    fun bindThorCoreAsEmulator(platformId: String, core: CoreUpdateStatus) {
+        val info = core.info
+        val existing = PlatformRegistry.findById(platformId)?.emulators?.firstOrNull {
+            it.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO && it.retroArchCore == info.coreSo
+        }
+        if (existing != null) {
+            setPlatformEmulator(platformId, existing.id)
+            _uiState.update { it.copy(lastBoundPlatformId = platformId) }
+            postStatus("Selected ${existing.displayName} for ${platformId.uppercase()}")
+            return
+        }
+
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val safeId = "thor_custom_${info.coreSo.removePrefix("lib").removeSuffix("_libretro_android.so")}"
+            val entry = CustomEmulatorConfig(
+                platformId = platformId,
+                id = safeId,
+                displayName = "Thor Engine (${info.displayName})",
+                packageName = appContext.packageName,
+                retroArchCore = info.coreSo,
+                builtInLibretro = true
+            )
+            val updated = CustomConfigRepository.addOrUpdateEmulator(
+                romRoots = roots,
+                entry = entry,
+                fallbackDir = appContext.filesDir
+            )
+            PlatformRegistry.applyCustomConfig(updated)
+            updateSettings { s ->
+                s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to safeId))
+            }
+            _uiState.update {
+                it.copy(
+                    customConfigPath = CustomConfigRepository.resolveConfigFile(roots, fallbackDir = appContext.filesDir).absolutePath,
+                    customConfigVersion = it.customConfigVersion + 1,
+                    lastBoundPlatformId = platformId
+                )
+            }
+            postStatus("Bound Thor Engine (${info.displayName}) to ${platformId.uppercase()}")
         }
     }
 
@@ -2049,6 +2207,30 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun removeRomRootPath(path: String) {
         updateSettings { s -> s.copy(romRootPaths = s.romRootPaths - path) }
         rescanLibrary()
+    }
+
+    /**
+     * Creates standard platform subfolders inside the primary ROM root for fresh setups.
+     */
+    fun createDefaultRomFolders() {
+        triggerConfirmFeedback()
+        if (!checkStoragePermission()) {
+            postStatus("Grant All Files Access first to create ROM folders")
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val root = _uiState.value.settings.romRootPaths.firstOrNull()
+                ?: RomScanner.detectDefaultRomRoots().firstOrNull()
+                ?: "/storage/emulated/0/ROMs"
+            val created = RomScanner.createPlatformFolders(root)
+            val msg = when {
+                created < 0 -> "Could not write to $root"
+                created == 0 -> "All platform folders already exist in $root"
+                else -> "Created $created platform folders in $root"
+            }
+            postStatus(msg)
+            if (created > 0) rescanLibrary()
+        }
     }
 
     fun clearBoxartCache() {

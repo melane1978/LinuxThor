@@ -732,4 +732,85 @@ class LinuxThorUnitTest {
             tempDir.deleteRecursively()
         }
     }
+
+    @Test
+    fun romScanner_deduplicateGamesKeepsBestDumpAndMergesVariants() {
+        val games = listOf(
+            com.linuxthor.app.data.GameItem("n64::1", "n64", "/roms/n64/A Bug's Life (U) [!].v64", "A Bug's Life (U) [!].v64", "A Bug's Life", 12L),
+            com.linuxthor.app.data.GameItem("n64::2", "n64", "/roms/n64/A Bug's Life (U) [!].z64", "A Bug's Life (U) [!].z64", "A Bug's Life", 12L),
+            com.linuxthor.app.data.GameItem("n64::3", "n64", "/roms/n64/All Star Tennis '99 (U) [!].z64", "All Star Tennis '99 (U) [!].z64", "All Star Tennis '99", 12L),
+            com.linuxthor.app.data.GameItem("n64::4", "n64", "/roms/n64/All Star Tennis 99 (U) (!).n64", "All Star Tennis 99 (U) (!).n64", "All Star Tennis 99", 12L),
+            com.linuxthor.app.data.GameItem("n64::5", "n64", "/roms/n64/A Bug's Life (Beta).z64", "A Bug's Life (Beta).z64", "A Bug's Life", 12L)
+        )
+        val deduped = RomScanner.deduplicateGames(games)
+        assertEquals(2, deduped.size)
+        assertTrue(deduped.any { it.fileName == "A Bug's Life (U) [!].z64" })
+        assertTrue(deduped.any { it.fileName == "All Star Tennis '99 (U) [!].z64" })
+    }
+
+    @Test
+    fun artworkIndex_matchesHackSuffixAndSubtitleWithTitleFallback() {
+        val index = ArtworkRepository.buildIndex(
+            repoName = "Nintendo_-_Super_Nintendo_Entertainment_System",
+            relativePaths = listOf(
+                "Named_Boxarts/Legend of Zelda, The - A Link to the Past (USA).png",
+                "Named_Titles/Rare Hack Game (USA).png"
+            )
+        )
+        val zeldaMatch = index.findBestMatchPath(
+            fileName = "A Link to the Past Redux.zip",
+            cleanTitle = "A Link to the Past Redux"
+        )
+        assertEquals("Named_Boxarts/Legend of Zelda, The - A Link to the Past (USA).png", zeldaMatch)
+
+        val titleFallback = index.findBestMatchPath(
+            fileName = "Rare Hack Game.zip",
+            cleanTitle = "Rare Hack Game"
+        )
+        assertEquals("Named_Titles/Rare Hack Game (USA).png", titleFallback)
+    }
+
+    @Test
+    fun romScanner_createPlatformFoldersCreatesMissingAndSkipsAliases() {
+        val tempRoot = createTempDirectory("linuxthor_rom_folders_test").toFile()
+        try {
+            // Pre-create an alias folder ("3ds" for "n3ds") to ensure it is not duplicated
+            File(tempRoot, "3ds").mkdirs()
+
+            val platforms = listOfNotNull(
+                PlatformRegistry.findById("n3ds"),
+                PlatformRegistry.findById("gba"),
+                PlatformRegistry.findById("snes")
+            )
+            val created = RomScanner.createPlatformFolders(tempRoot.absolutePath, platforms)
+            assertEquals(2, created)
+            assertTrue(!File(tempRoot, "n3ds").exists())
+            assertTrue(File(tempRoot, "gba").isDirectory)
+            assertTrue(File(tempRoot, "snes").isDirectory)
+
+            // Re-running should be idempotent
+            assertEquals(0, RomScanner.createPlatformFolders(tempRoot.absolutePath, platforms))
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun platformRegistry_filtersLikelyEmulatorAppsAndSupportsBuiltInCustomCore() {
+        assertTrue(PlatformRegistry.isLikelyEmulatorApp("org.dolphinemu.dolphinemu", "Dolphin"))
+        assertTrue(PlatformRegistry.isLikelyEmulatorApp("it.dbtecno.pizzaboygba", "Pizza Boy GBA"))
+        assertTrue(!PlatformRegistry.isLikelyEmulatorApp("com.android.chrome", "Chrome"))
+        assertTrue(!PlatformRegistry.isLikelyEmulatorApp("com.linuxthor.app.dev", "LinuxThor Dev"))
+
+        val customCore = com.linuxthor.app.data.CustomEmulatorConfig(
+            platformId = "snes",
+            id = "thor_custom_snes9x",
+            displayName = "Thor Engine (Snes9x)",
+            packageName = "com.linuxthor.app",
+            retroArchCore = "libsnes9x_libretro_android.so",
+            builtInLibretro = true
+        ).toEmulatorOption()
+        assertEquals(com.linuxthor.app.data.EmulatorLaunchMode.BUILT_IN_LIBRETRO, customCore.launchMode)
+        assertTrue(customCore.packageNames.isEmpty())
+    }
 }

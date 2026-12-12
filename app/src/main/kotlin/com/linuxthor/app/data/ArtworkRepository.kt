@@ -78,13 +78,29 @@ class PlatformArtIndex(
             addCandidates(tokenMap[ArtworkRepository.tokenKey(normRaw)])
         }
 
-        // Prefix fallback for games whose ROM title omits a subtitle (or vice versa)
-        if (ordered.isEmpty() && normClean.length >= 8) {
-            val prefixMatch = normalizedMap.entries.firstOrNull { (key, _) ->
-                key.startsWith("$normClean ") || normClean.startsWith("$key ")
-            }
+        // Strip hack/edition suffixes (e.g. "A Link to the Past Redux" -> "a link to the past")
+        val strippedHack = ArtworkRepository.stripHackSuffixes(normClean)
+        if (strippedHack.isNotBlank() && strippedHack != normClean) {
+            addCandidates(normalizedMap[strippedHack])
+            addCandidates(tokenMap[ArtworkRepository.tokenKey(strippedHack)])
+        }
+
+        // Prefix & contained-title fallback for subtitles or ROM hacks (e.g. "a link to the past" inside "legend of zelda a link to the past")
+        val lookupKey = strippedHack.ifBlank { normClean }
+        if (ordered.isEmpty() && lookupKey.length >= 6) {
+            val prefixMatch = normalizedMap.entries
+                .filter { (key, _) -> key.startsWith("$lookupKey ") || lookupKey.startsWith("$key ") }
+                .minByOrNull { it.key.length }
             if (prefixMatch != null) {
                 addCandidates(prefixMatch.value)
+            }
+        }
+        if (ordered.isEmpty() && lookupKey.length >= 8) {
+            val containedMatch = normalizedMap.entries
+                .filter { (key, _) -> " $lookupKey" in " $key " || (key.length >= 8 && " $key" in " $lookupKey ") }
+                .minByOrNull { it.key.length }
+            if (containedMatch != null) {
+                addCandidates(containedMatch.value)
             }
         }
 
@@ -103,7 +119,11 @@ class PlatformArtIndex(
     private fun sortByPreferredRegion(paths: List<String>): List<String> {
         if (paths.size <= 1) return paths
         return paths.sortedBy { path ->
-            val typeRank = if (path.startsWith("Named_Boxarts/")) 0 else 10
+            val typeRank = when {
+                path.startsWith("Named_Boxarts/") -> 0
+                path.startsWith("Named_Titles/") -> 10
+                else -> 20
+            }
             val regionRank = when {
                 "(USA)" in path && "(Beta)" !in path && "(Sample)" !in path && "(Proto)" !in path -> 0
                 "(World)" in path -> 1
@@ -184,7 +204,8 @@ class ArtworkRepository(context: Context) {
         indexCache[systemName]?.let { return@withContext it }
 
         val repoName = systemName.replace(' ', '_')
-        val diskFile = File(indexDir, "$repoName.txt")
+        // v2 index includes Named_Boxarts + Named_Titles + Named_Snaps fallbacks
+        val diskFile = File(indexDir, "${repoName}_v2.txt")
         val maxAgeMs = 7L * 24L * 60L * 60L * 1000L
 
         val relativePaths: List<String> = if (
@@ -194,7 +215,7 @@ class ArtworkRepository(context: Context) {
         ) {
             runCatching { diskFile.readLines().filter { it.isNotBlank() } }.getOrDefault(emptyList())
         } else {
-            val fetched = fetchRepoArtworkPaths(repoName, includeSnaps = (platform.id == "mame"))
+            val fetched = fetchRepoArtworkPaths(repoName, includeFallbacks = true)
             if (fetched.isNotEmpty()) {
                 runCatching { diskFile.writeText(fetched.joinToString("\n")) }
             }
@@ -255,6 +276,22 @@ class ArtworkRepository(context: Context) {
         if (hasCachedArtwork(game)) return ArtworkSyncOutcome.ALREADY_CACHED
 
         val targetFile = cacheFileFor(game)
+
+        // 0. Check local artwork folders next to the ROM (e.g. images/, boxart/, media/)
+        val localArt = findLocalArtworkFile(game)
+        if (localArt != null) {
+            val copied = runCatching {
+                val bytes = localArt.readBytes()
+                if (isValidImage(bytes)) {
+                    targetFile.writeBytes(bytes)
+                    true
+                } else {
+                    false
+                }
+            }.getOrDefault(false)
+            if (copied) return ArtworkSyncOutcome.DOWNLOADED
+        }
+
         val urls = LinkedHashSet<String>()
         val mameFullName = if (platform.id == "mame") {
             MameNameCatalog.resolveFullName(game.fileName)
@@ -306,7 +343,32 @@ class ArtworkRepository(context: Context) {
         return ArtworkSyncOutcome.NOT_FOUND
     }
 
-    private fun fetchRepoArtworkPaths(repoName: String, includeSnaps: Boolean): List<String> {
+    private fun findLocalArtworkFile(game: GameItem): File? {
+        val romFile = File(game.filePath)
+        val parentDir = romFile.parentFile ?: return null
+        val baseName = romFile.nameWithoutExtension
+        val candidateDirs = listOf(
+            File(parentDir, "images"),
+            File(parentDir, "boxart"),
+            File(parentDir, "artwork"),
+            File(parentDir, "media/covers"),
+            File(parentDir, "media/box2dfront")
+        )
+        val candidateNames = linkedSetOf(baseName, game.cleanTitle, "$baseName-image")
+        val exts = listOf("png", "jpg", "jpeg", "webp")
+        for (dir in candidateDirs) {
+            if (!dir.isDirectory) continue
+            for (name in candidateNames) {
+                for (ext in exts) {
+                    val f = File(dir, "$name.$ext")
+                    if (f.isFile && f.length() > 0L) return f
+                }
+            }
+        }
+        return null
+    }
+
+    private fun fetchRepoArtworkPaths(repoName: String, includeFallbacks: Boolean): List<String> {
         val rootBody = downloadText("https://api.github.com/repos/libretro-thumbnails/$repoName/git/trees/master")
             ?: return emptyList()
 
@@ -314,7 +376,11 @@ class ArtworkRepository(context: Context) {
             json.parseToJsonElement(rootBody).jsonObject["tree"]?.jsonArray
         }.getOrNull() ?: return emptyList()
 
-        val targetDirs = if (includeSnaps) listOf("Named_Boxarts", "Named_Snaps") else listOf("Named_Boxarts")
+        val targetDirs = if (includeFallbacks) {
+            listOf("Named_Boxarts", "Named_Titles", "Named_Snaps")
+        } else {
+            listOf("Named_Boxarts")
+        }
         val results = mutableListOf<String>()
 
         for (dirName in targetDirs) {
@@ -418,6 +484,20 @@ class ArtworkRepository(context: Context) {
         private val LEADING_ARTICLE = Regex("""^(the|a|an)\s+""")
         private val NON_ALNUM = Regex("""[^a-z0-9]+""")
         private val STOP_WORDS = setOf("the", "a", "an", "and", "of")
+        private val HACK_SUFFIX_WORDS = setOf(
+            "redux", "plus", "hack", "patched", "translated", "translation",
+            "english", "msu1", "msu", "improved", "enhanced", "remastered", "rebalanced", "dx"
+        )
+
+        /** Strips trailing ROM-hack / edition words so hacks inherit the original game's boxart. */
+        fun stripHackSuffixes(normalized: String): String {
+            if (normalized.isBlank()) return ""
+            val words = normalized.split(' ').filter { it.isNotBlank() }.toMutableList()
+            while (words.size > 1 && (words.last() in HACK_SUFFIX_WORDS || words.last().matches(Regex("v[0-9]+")))) {
+                words.removeAt(words.lastIndex)
+            }
+            return words.joinToString(" ")
+        }
 
         /**
          * Normalizes game titles for fuzzy matching across Libretro naming conventions:

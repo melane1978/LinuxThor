@@ -121,66 +121,66 @@
     },
     {
       "platformId": "n64",
-      "recommendedId": "ra_mupen64",
-      "displayName": "RetroArch 64 (Mupen64Plus-Next)",
-      "reason": "Top N64 accuracy with GLES3/ParaLLEl RDP and RetroAchievements.",
-      "thorTip": "M64Plus FZ is also a great standalone backup for tough titles.",
-      "source": "EmuGen Wiki & Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_mupen64",
+      "displayName": "Thor Engine (Mupen64Plus-Next)",
+      "reason": "Built-in GLES3 N64 core with zero setup, analog sticks, and auto-saves.",
+      "thorTip": "Use Game Menu on the bottom screen for Quick Save/Load or button layout.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "snes",
-      "recommendedId": "ra_snes9x",
-      "displayName": "RetroArch 64 (Snes9x)",
-      "reason": "Best balance of accuracy, ROM hack compatibility, and low input latency.",
-      "thorTip": "Try CRT or LCD shaders in RetroArch on the OLED screen.",
-      "source": "Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_snes9x",
+      "displayName": "Thor Engine (Snes9x)",
+      "reason": "Built-in zero-setup Snes9x core with instant launch, auto-saves, and unified controls.",
+      "thorTip": "Press Back or use Close Game on the bottom screen to save and exit.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "nes",
-      "recommendedId": "ra_fceumm",
-      "displayName": "RetroArch 64 (FCEUmm)",
-      "reason": "Broadest NES mapper coverage — ideal for hacks and homebrew.",
-      "thorTip": "Switch to Mesen/Nestopia if a specific cartridge needs cycle accuracy.",
-      "source": "Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_fceumm",
+      "displayName": "Thor Engine (FCEUmm)",
+      "reason": "Built-in FCEUmm core with broad NES mapper support and zero external setup.",
+      "thorTip": "Press Back or use Close Game on the bottom screen to save and exit.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "gba",
-      "recommendedId": "ra_mgba",
-      "displayName": "RetroArch 64 (mGBA)",
-      "reason": "Gold standard GBA core with top accuracy, color correction, and fast-forward.",
-      "thorTip": "Enable LCD3x or GBA color correction for authentic handheld tones.",
-      "source": "EmuGen Wiki & Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_mgba",
+      "displayName": "Thor Engine (mGBA)",
+      "reason": "Built-in zero-setup mGBA core with instant launch, auto-saves, and unified controls.",
+      "thorTip": "Press Back or use Close Game on the bottom screen to save and exit.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "gbc",
-      "recommendedId": "ra_gambatte",
-      "displayName": "RetroArch 64 (Gambatte)",
-      "reason": "Cycle-accurate GB/GBC core with customizable palettes and RetroAchievements.",
-      "thorTip": "Enable GBC color correction for accurate Game Boy Color hues.",
-      "source": "EmuGen Wiki & Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_gambatte",
+      "displayName": "Thor Engine (Gambatte)",
+      "reason": "Built-in cycle-accurate GB/GBC core with zero external setup.",
+      "thorTip": "Press Back or use Close Game on the bottom screen to save and exit.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "megadrive",
-      "recommendedId": "ra_genesisplus",
-      "displayName": "RetroArch 64 (Genesis Plus GX)",
-      "reason": "Most accurate Genesis / Mega Drive core with wide ROM hack support.",
-      "thorTip": "Handles Mega Drive, Master System, Game Gear, and Mega-CD seamlessly.",
-      "source": "EmuGen Wiki & Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_genesisplus",
+      "displayName": "Thor Engine (Genesis Plus GX)",
+      "reason": "Built-in Genesis / Mega Drive core with zero external setup and auto-saves.",
+      "thorTip": "Press Back or use Close Game on the bottom screen to save and exit.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "mame",
-      "recommendedId": "ra_mame",
-      "displayName": "RetroArch 64 (MAME Current)",
-      "reason": "Best accuracy for current MAME ROM sets; use FBNeo for Capcom/Neo Geo/shmups.",
-      "thorTip": "Match your ROM set version with the MAME or FBNeo core.",
-      "source": "EmuGen Wiki & Retro Game Corps",
-      "downloadUrl": "https://www.retroarch.com/?page=platforms"
+      "recommendedId": "thor_fbneo",
+      "displayName": "Thor Engine (FinalBurn Neo)",
+      "reason": "Built-in Arcade core with instant launch and broad Capcom, Neo Geo & shmup support.",
+      "thorTip": "Switch per-game to Thor Engine (MAME 2003-Plus) for older MAME 0.78 sets.",
+      "source": "LinuxThor Built-In",
+      "downloadUrl": "https://github.com/melane1978/LinuxThor/releases"
     },
     {
       "platformId": "saturn",

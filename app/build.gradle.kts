@@ -20,8 +20,8 @@ android {
     applicationId = "com.linuxthor.app"
     minSdk = 30
     targetSdk = 35
-    versionCode = 9
-    versionName = "1.2.6"
+    versionCode = 10
+    versionName = "1.3.0"
   }
 
   signingConfigs {
@@ -36,6 +36,11 @@ android {
   }
 
   buildTypes {
+    debug {
+      // Install side-by-side next to the release build for safe testing on Thor
+      applicationIdSuffix = ".dev"
+      versionNameSuffix = "-dev"
+    }
     release {
       isMinifyEnabled = true
       isShrinkResources = true
@@ -55,6 +60,10 @@ android {
   }
 
   packaging {
+    jniLibs {
+      // Extract bundled libretro .so cores to nativeLibraryDir for dlopen
+      useLegacyPackaging = true
+    }
     resources {
       excludes += "/META-INF/{AL2.0,LGPL2.1}"
     }
@@ -100,6 +109,9 @@ dependencies {
   androidTestImplementation(libs.androidx.test.ext.junit)
   androidTestImplementation(libs.androidx.test.runner)
   androidTestImplementation(libs.androidx.test.espresso.core)
+
+  // Built-in Libretro emulation engine
+  implementation(libs.libretrodroid)
 
   // Navigation
   implementation(libs.androidx.navigation3.ui)
