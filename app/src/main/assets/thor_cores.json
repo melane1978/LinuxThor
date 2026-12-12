@@ -6,8 +6,8 @@
       "displayName": "mGBA",
       "platformLabel": "GBA",
       "buildbotZip": "mgba_libretro_android.so.zip",
-      "bundledDate": "2026-12-11",
-      "bundledEpochMs": 1796976582000
+      "bundledDate": "2026-12-12",
+      "bundledEpochMs": 1797061364000
     },
     {
       "coreSo": "libsnes9x_libretro_android.so",
@@ -22,8 +22,8 @@
       "displayName": "FCEUmm",
       "platformLabel": "NES",
       "buildbotZip": "fceumm_libretro_android.so.zip",
-      "bundledDate": "2026-12-11",
-      "bundledEpochMs": 1796971572000
+      "bundledDate": "2026-12-12",
+      "bundledEpochMs": 1797056820000
     },
     {
       "coreSo": "libgambatte_libretro_android.so",
@@ -38,8 +38,8 @@
       "displayName": "Genesis Plus GX",
       "platformLabel": "MD",
       "buildbotZip": "genesis_plus_gx_libretro_android.so.zip",
-      "bundledDate": "2026-12-11",
-      "bundledEpochMs": 1796980978000
+      "bundledDate": "2026-12-12",
+      "bundledEpochMs": 1797066080000
     },
     {
       "coreSo": "libmupen64plus_next_gles3_libretro_android.so",
