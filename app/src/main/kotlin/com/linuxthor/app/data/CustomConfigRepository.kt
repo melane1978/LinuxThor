@@ -23,6 +23,7 @@ data class CustomEmulatorConfig(
     val packageName: String,
     val activityClass: String? = null,
     val retroArchCore: String? = null,
+    val builtInLibretro: Boolean = false,
     val intentAction: String? = null,
     val romExtraKey: String? = null,
     val uriExtraKey: String? = null,
@@ -30,6 +31,7 @@ data class CustomEmulatorConfig(
 ) {
     fun toEmulatorOption(): EmulatorOption {
         val mode = when {
+            builtInLibretro -> EmulatorLaunchMode.BUILT_IN_LIBRETRO
             !retroArchCore.isNullOrBlank() -> EmulatorLaunchMode.RETROARCH
             !activityClass.isNullOrBlank() ||
                 !intentAction.isNullOrBlank() ||
@@ -41,7 +43,7 @@ data class CustomEmulatorConfig(
         return EmulatorOption(
             id = id,
             displayName = displayName,
-            packageNames = listOf(packageName),
+            packageNames = if (builtInLibretro) emptyList() else listOf(packageName),
             activityClass = activityClass,
             retroArchCore = retroArchCore,
             launchMode = mode,

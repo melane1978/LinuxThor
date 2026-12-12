@@ -44,7 +44,7 @@
             android:name=".SecondaryActivity"
             android:exported="true"
             android:launchMode="singleTask"
-            android:taskAffinity="com.linuxthor.app.secondary"
+            android:taskAffinity="${applicationId}.secondary"
             android:excludeFromRecents="true"
             android:resizeableActivity="true"
             android:screenOrientation="unspecified"
@@ -55,6 +55,12 @@
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>
+
+        <activity
+            android:name=".player.BuiltInRetroActivity"
+            android:exported="false"
+            android:screenOrientation="sensorLandscape"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation" />
 
         <provider
             android:name="androidx.core.content.FileProvider"

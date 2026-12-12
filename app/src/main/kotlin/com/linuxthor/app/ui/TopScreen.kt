@@ -229,7 +229,8 @@ fun TopScreen(
                         EmptyLibraryView(
                             state = state,
                             onRescan = { viewModel.rescanLibrary(userTriggered = true) },
-                            onGrantStorage = onRequestStoragePermission
+                            onGrantStorage = onRequestStoragePermission,
+                            onCreateFolders = { viewModel.createDefaultRomFolders() }
                         )
                     }
                     state.settings.layoutMode == GameLayoutMode.CAROUSEL -> {
@@ -1437,7 +1438,7 @@ private fun TopDesktopHomeView(
                                         color = if (selected) palette.accent else Color.White.copy(alpha = 0.14f),
                                         shape = RoundedCornerShape(13.dp)
                                     )
-                                    .clickable { viewModel.launchAndroidApp(app.packageName, app.label) },
+                                    .clickable { viewModel.launchAndroidApp(app.packageName, app.label, forceTopDisplay = true) },
                                 contentAlignment = Alignment.Center
                             ) {
                                 if (iconBmp != null) {
@@ -1469,7 +1470,8 @@ private fun TopDesktopHomeView(
 private fun EmptyLibraryView(
     state: ThorUiState,
     onRescan: () -> Unit,
-    onGrantStorage: () -> Unit
+    onGrantStorage: () -> Unit,
+    onCreateFolders: () -> Unit
 ) {
     val palette = LocalLinuxPalette.current
     Column(
@@ -1513,6 +1515,10 @@ private fun EmptyLibraryView(
             if (!state.hasStoragePermission) {
                 OutlinedButton(onClick = onGrantStorage) {
                     Text("Grant Storage Permission", color = palette.textPrimary)
+                }
+            } else if (state.activePod == BottomPod.CONSOLES) {
+                OutlinedButton(onClick = onCreateFolders) {
+                    Text("Create ROM Folders", color = palette.textPrimary)
                 }
             }
         }

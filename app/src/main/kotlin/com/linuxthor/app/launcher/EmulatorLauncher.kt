@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import com.linuxthor.app.data.EmulatorLaunchMode
 import com.linuxthor.app.data.EmulatorOption
 import com.linuxthor.app.data.GameItem
+import com.linuxthor.app.player.BuiltInRetroActivity
 import java.io.File
 import java.util.zip.ZipFile
 import kotlinx.serialization.json.Json
@@ -47,6 +48,11 @@ sealed class LaunchResult {
 object EmulatorLauncher {
 
     fun findInstalledPackage(context: Context, option: EmulatorOption): String? {
+        if (option.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO) {
+            val coreName = option.retroArchCore ?: return null
+            val coreFile = File(context.applicationInfo.nativeLibraryDir, coreName)
+            return if (coreFile.exists()) context.packageName else null
+        }
         val pm = context.packageManager
         for (pkg in option.packageNames) {
             if (isPackageInstalled(pm, pkg)) return pkg
@@ -87,6 +93,15 @@ object EmulatorLauncher {
         val preferredUri = contentUri ?: safUri
 
         val candidateIntents = when (option.launchMode) {
+            EmulatorLaunchMode.BUILT_IN_LIBRETRO -> listOf(
+                BuiltInRetroActivity.createIntent(
+                    context = context,
+                    romPath = canonicalFile.absolutePath,
+                    coreFileName = option.retroArchCore.orEmpty(),
+                    gameId = game.id,
+                    gameTitle = game.cleanTitle
+                )
+            )
             EmulatorLaunchMode.RETROARCH -> {
                 // Ensure a previously hung RetroArch instance (e.g. from a missing core) is cleared first
                 clearHungBackgroundEmulator(context, option)
@@ -122,7 +137,10 @@ object EmulatorLauncher {
         }
 
         // Try emulator-specific direct launch intents first
-        val grantUri = if (option.launchMode == EmulatorLaunchMode.NETHERSX2) null else contentUri
+        val grantUri = if (
+            option.launchMode == EmulatorLaunchMode.NETHERSX2 ||
+            option.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO
+        ) null else contentUri
         for (intent in candidateIntents) {
             if (tryStartActivity(context, intent, pkg, grantUri)) {
                 return LaunchResult.Success("Launching ${game.cleanTitle} in ${option.displayName}")

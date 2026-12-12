@@ -24,11 +24,15 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Timer
+import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material.icons.rounded.Upload
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Icon
@@ -71,8 +75,13 @@ import java.util.Locale
 fun NowPlayingScreen(
     state: ThorUiState,
     viewModel: ThorViewModel,
+    onOpenApps: () -> Unit,
     onOpenMenu: () -> Unit,
     onToggleOledBlackout: (Boolean) -> Unit,
+    onToggleGameMenu: () -> Unit,
+    onQuickSave: () -> Unit,
+    onQuickLoad: () -> Unit,
+    onCloseGame: () -> Unit,
     onReturnHome: () -> Unit
 ) {
     if (state.oledBlackout) {
@@ -150,7 +159,10 @@ fun NowPlayingScreen(
                     session != null -> ActiveGameCard(
                         session = session,
                         state = state,
-                        elapsedSeconds = elapsedSeconds
+                        elapsedSeconds = elapsedSeconds,
+                        onToggleGameMenu = onToggleGameMenu,
+                        onQuickSave = onQuickSave,
+                        onQuickLoad = onQuickLoad
                     )
                     state.activeAppName != null -> ActiveAppCard(
                         appName = state.activeAppName,
@@ -162,7 +174,7 @@ fun NowPlayingScreen(
                 }
             }
 
-            // Bottom quick action bar: OLED Off | Menu | Home
+            // Bottom quick action bar: OLED Off | Apps (bottom) | Menu | Close Game / Home
             Row(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -175,8 +187,8 @@ fun NowPlayingScreen(
                         contentColor = palette.textPrimary
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(0.95f)
                 ) {
                     Icon(
                         Icons.Rounded.DarkMode,
@@ -184,8 +196,29 @@ fun NowPlayingScreen(
                         tint = palette.accent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("OLED Off", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("OLED", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                }
+
+                OutlinedButton(
+                    onClick = onOpenApps,
+                    border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = palette.surface,
+                        contentColor = palette.textPrimary
+                    ),
+                    shape = RoundedCornerShape(10.dp),
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(1f)
+                ) {
+                    Icon(
+                        Icons.Rounded.Apps,
+                        contentDescription = null,
+                        tint = palette.accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text("Apps", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
                 OutlinedButton(
@@ -196,36 +229,57 @@ fun NowPlayingScreen(
                         contentColor = palette.textPrimary
                     ),
                     shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(1f)
+                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                    modifier = Modifier.weight(0.95f)
                 ) {
                     Icon(
-                        Icons.Rounded.Apps,
+                        Icons.Rounded.Tune,
                         contentDescription = null,
                         tint = palette.accent,
                         modifier = Modifier.size(16.dp)
                     )
-                    Spacer(modifier = Modifier.width(5.dp))
+                    Spacer(modifier = Modifier.width(4.dp))
                     Text("Menu", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
                 }
 
-                Button(
-                    onClick = onReturnHome,
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = palette.accent,
-                        contentColor = Color.Black
-                    ),
-                    shape = RoundedCornerShape(10.dp),
-                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
-                    modifier = Modifier.weight(0.9f)
-                ) {
-                    Icon(
-                        Icons.Rounded.Home,
-                        contentDescription = null,
-                        modifier = Modifier.size(16.dp)
-                    )
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text("Home", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                if (session != null) {
+                    Button(
+                        onClick = onCloseGame,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = Color(0xFFDC2626),
+                            contentColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(1.15f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Close,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Close Game", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
+                } else {
+                    Button(
+                        onClick = onReturnHome,
+                        colors = ButtonDefaults.buttonColors(
+                            containerColor = palette.accent,
+                            contentColor = Color.Black
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp),
+                        modifier = Modifier.weight(0.95f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.Home,
+                            contentDescription = null,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Home", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                    }
                 }
             }
         }
@@ -329,7 +383,10 @@ private fun NowPlayingStatusBar(state: ThorUiState) {
 private fun ActiveGameCard(
     session: ActiveGameSession,
     state: ThorUiState,
-    elapsedSeconds: Long
+    elapsedSeconds: Long,
+    onToggleGameMenu: () -> Unit,
+    onQuickSave: () -> Unit,
+    onQuickLoad: () -> Unit
 ) {
     val palette = LocalLinuxPalette.current
     val platformAccent = Color(session.platformAccentHex)
@@ -445,6 +502,61 @@ private fun ActiveGameCard(
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
+                }
+
+                // Quick controls on bottom screen when running built-in Thor Engine
+                if (session.emulatorName.startsWith("Thor Engine")) {
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        Button(
+                            onClick = onToggleGameMenu,
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = platformAccent,
+                                contentColor = Color.Black
+                            ),
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            Icon(Icons.Rounded.Tune, contentDescription = null, modifier = Modifier.size(16.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text("Game Menu", fontSize = 12.sp, fontWeight = FontWeight.Bold, maxLines = 1)
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier.fillMaxWidth()
+                        ) {
+                            OutlinedButton(
+                                onClick = onQuickSave,
+                                border = BorderStroke(1.dp, palette.border),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFF0A0E14),
+                                    contentColor = palette.textPrimary
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Save, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Save", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                            OutlinedButton(
+                                onClick = onQuickLoad,
+                                border = BorderStroke(1.dp, palette.border),
+                                colors = ButtonDefaults.outlinedButtonColors(
+                                    containerColor = Color(0xFF0A0E14),
+                                    contentColor = palette.textPrimary
+                                ),
+                                shape = RoundedCornerShape(10.dp),
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                                modifier = Modifier.weight(1f)
+                            ) {
+                                Icon(Icons.Rounded.Upload, contentDescription = null, tint = palette.accent, modifier = Modifier.size(14.dp))
+                                Spacer(modifier = Modifier.width(4.dp))
+                                Text("Load", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                            }
+                        }
+                    }
                 }
 
                 // Session timer & RAM telemetry chips

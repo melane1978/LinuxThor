@@ -20,3 +20,5 @@ keystore.properties
 *.jks
 *.apk
 *.aab
+# Built-in Libretro .so cores (download via scripts/update_libretro_cores.sh)
+app/src/main/jniLibs/

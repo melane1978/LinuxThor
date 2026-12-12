@@ -498,6 +498,8 @@ private fun DesktopAppsPod(
     }
 
     Column(modifier = Modifier.fillMaxSize()) {
+        val dualScreenActive = state.secondaryDisplayConnected && !state.settings.singleScreenMode
+        val launchOnBottom = dualScreenActive && state.appLaunchTargetScreen == ControlScreen.BOTTOM
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -506,14 +508,55 @@ private fun DesktopAppsPod(
             verticalAlignment = Alignment.CenterVertically
         ) {
             Text(
-                text = if (isBottomFocused) {
-                    "Bottom control active • Y to pin Top 5 (${pinnedSet.size}/5)"
-                } else {
-                    "Tap pin to customize Top 5 bar on upper screen (${pinnedSet.size}/5)"
+                text = when {
+                    launchOnBottom -> "Opening apps on Bottom screen"
+                    isBottomFocused -> "Open on Top • Y to pin (${pinnedSet.size}/5)"
+                    else -> "Pin for Top 5 (${pinnedSet.size}/5)"
                 },
                 style = MaterialTheme.typography.labelSmall,
-                color = if (isBottomFocused) palette.accent else palette.textSecondary
+                color = if (launchOnBottom || isBottomFocused) palette.accent else palette.textSecondary,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f)
             )
+            if (dualScreenActive) {
+                Spacer(modifier = Modifier.width(8.dp))
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Text(
+                        text = "Open on:",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = palette.textSecondary
+                    )
+                    listOf(
+                        ControlScreen.TOP to "Top",
+                        ControlScreen.BOTTOM to "Bottom"
+                    ).forEach { (target, label) ->
+                        val selected = state.appLaunchTargetScreen == target
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(7.dp))
+                                .background(if (selected) palette.accent else palette.surface)
+                                .border(
+                                    1.dp,
+                                    if (selected) palette.accent else palette.border,
+                                    RoundedCornerShape(7.dp)
+                                )
+                                .clickable { viewModel.setAppLaunchTargetScreen(target) }
+                                .padding(horizontal = 9.dp, vertical = 3.dp)
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (selected) Color.Black else palette.textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+                }
+            }
         }
         Spacer(modifier = Modifier.height(4.dp))
 
@@ -947,9 +990,14 @@ private fun EmulatorsTab(
     val palette = LocalLinuxPalette.current
     val context = LocalContext.current
     var showBindPicker by remember { mutableStateOf(false) }
+    var showAllBindApps by remember { mutableStateOf(false) }
     var bindTargetPlatformId by remember(state.selectedPlatformId) {
         mutableStateOf(state.selectedPlatformId)
     }
+    val emulatorOnlyApps = remember(state.installedApps, state.customConfigVersion) {
+        state.installedApps.filter { PlatformRegistry.isLikelyEmulatorApp(it.packageName, it.label) }
+    }
+    val bindCandidateApps = if (showAllBindApps) state.installedApps else emulatorOnlyApps
     val listState = rememberLazyListState()
 
     val advisor = state.emulatorAdvisor
@@ -1026,9 +1074,24 @@ private fun EmulatorsTab(
             lazyIndexByAction += 0
         }
     }
+    val pickerCoreStartIdx = actions.size
+    if (showBindPicker) {
+        state.bundledCoreStatuses.forEach { core ->
+            actions += {
+                viewModel.bindThorCoreAsEmulator(bindTargetPlatformId, core)
+                showBindPicker = false
+            }
+            lazyIndexByAction += 0
+        }
+    }
+    val pickerFilterToggleIdx = actions.size
+    if (showBindPicker) {
+        actions += { showAllBindApps = !showAllBindApps }
+        lazyIndexByAction += 0
+    }
     val pickerAppStartIdx = actions.size
     if (showBindPicker) {
-        state.installedApps.forEach { app ->
+        bindCandidateApps.forEach { app ->
             actions += {
                 viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
                 showBindPicker = false
@@ -1240,7 +1303,7 @@ private fun EmulatorsTab(
                                 )
                                 Spacer(modifier = Modifier.width(4.dp))
                                 Text(
-                                    if (showBindPicker) "Close Picker" else "Bind Installed App",
+                                    if (showBindPicker) "Close Picker" else "Bind Core / App",
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.sp,
                                     color = palette.textPrimary,
@@ -1307,72 +1370,233 @@ private fun EmulatorsTab(
                             }
                         }
 
-                        Text(
-                            text = "2. Tap an installed app to bind to ${bindTargetPlatformId.uppercase()}:",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = palette.textSecondary
-                        )
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(160.dp)
-                                .verticalScroll(rememberScrollState()),
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
-                        ) {
-                            state.installedApps.forEachIndexed { aIdx, app ->
-                                val itemIdx = pickerAppStartIdx + aIdx
-                                SettingsFocusBox(
-                                    focused = isFocused(itemIdx),
-                                    shape = RoundedCornerShape(8.dp),
-                                    modifier = Modifier.fillMaxWidth()
-                                ) {
-                                    Surface(
-                                        color = palette.surfaceElevated,
+                        if (state.bundledCoreStatuses.isNotEmpty()) {
+                            Text(
+                                text = "2. Thor Engine Cores (built-in):",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            Column(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                state.bundledCoreStatuses.forEachIndexed { cIdx, core ->
+                                    val itemIdx = pickerCoreStartIdx + cIdx
+                                    SettingsFocusBox(
+                                        focused = isFocused(itemIdx),
                                         shape = RoundedCornerShape(8.dp),
-                                        border = BorderStroke(1.dp, palette.border),
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable {
-                                                viewModel.setSettingsFocusIndex(itemIdx)
-                                                viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
-                                                showBindPicker = false
-                                            }
+                                        modifier = Modifier.fillMaxWidth()
                                     ) {
-                                        Row(
-                                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
-                                            verticalAlignment = Alignment.CenterVertically
+                                        Surface(
+                                            color = palette.surfaceElevated,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.35f)),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    viewModel.setSettingsFocusIndex(itemIdx)
+                                                    viewModel.bindThorCoreAsEmulator(bindTargetPlatformId, core)
+                                                    showBindPicker = false
+                                                }
                                         ) {
-                                            val icon = state.appIconMap[app.packageName]
-                                            if (icon != null) {
-                                                Image(
-                                                    bitmap = icon.asImageBitmap(),
-                                                    contentDescription = null,
-                                                    modifier = Modifier
-                                                        .size(22.dp)
-                                                        .clip(RoundedCornerShape(5.dp))
-                                                )
-                                                Spacer(modifier = Modifier.width(8.dp))
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = "Thor Engine (${core.info.displayName})",
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = palette.textPrimary,
+                                                        fontWeight = FontWeight.SemiBold,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = core.info.platformLabel,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text("Bind", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold)
                                             }
-                                            Column(modifier = Modifier.weight(1f)) {
-                                                Text(
-                                                    text = app.label,
-                                                    style = MaterialTheme.typography.labelMedium,
-                                                    color = palette.textPrimary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                                Text(
-                                                    text = app.packageName,
-                                                    style = MaterialTheme.typography.labelSmall,
-                                                    color = palette.textSecondary,
-                                                    maxLines = 1,
-                                                    overflow = TextOverflow.Ellipsis
-                                                )
-                                            }
-                                            Text("Bind", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold)
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween
+                        ) {
+                            Text(
+                                text = if (showAllBindApps) {
+                                    "3. All installed apps (${bindCandidateApps.size}):"
+                                } else {
+                                    "3. Detected emulator apps (${bindCandidateApps.size}):"
+                                },
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                            SettingsFocusBox(focused = isFocused(pickerFilterToggleIdx), shape = RoundedCornerShape(6.dp)) {
+                                Text(
+                                    text = if (showAllBindApps) "Emulators only" else "Show all apps (${state.installedApps.size})",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .clickable {
+                                            viewModel.setSettingsFocusIndex(pickerFilterToggleIdx)
+                                            showAllBindApps = !showAllBindApps
+                                        }
+                                        .padding(horizontal = 6.dp, vertical = 2.dp)
+                                )
+                            }
+                        }
+                        if (bindCandidateApps.isEmpty()) {
+                            Text(
+                                text = "No external emulator apps detected. Tap 'Show all apps' to pick any app.",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = palette.textSecondary
+                            )
+                        } else {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(160.dp)
+                                    .verticalScroll(rememberScrollState()),
+                                verticalArrangement = Arrangement.spacedBy(4.dp)
+                            ) {
+                                bindCandidateApps.forEachIndexed { aIdx, app ->
+                                    val itemIdx = pickerAppStartIdx + aIdx
+                                    SettingsFocusBox(
+                                        focused = isFocused(itemIdx),
+                                        shape = RoundedCornerShape(8.dp),
+                                        modifier = Modifier.fillMaxWidth()
+                                    ) {
+                                        Surface(
+                                            color = palette.surfaceElevated,
+                                            shape = RoundedCornerShape(8.dp),
+                                            border = BorderStroke(1.dp, palette.border),
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .clickable {
+                                                    viewModel.setSettingsFocusIndex(itemIdx)
+                                                    viewModel.bindInstalledAppAsEmulator(bindTargetPlatformId, app)
+                                                    showBindPicker = false
+                                                }
+                                        ) {
+                                            Row(
+                                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 6.dp),
+                                                verticalAlignment = Alignment.CenterVertically
+                                            ) {
+                                                val icon = state.appIconMap[app.packageName]
+                                                if (icon != null) {
+                                                    Image(
+                                                        bitmap = icon.asImageBitmap(),
+                                                        contentDescription = null,
+                                                        modifier = Modifier
+                                                            .size(22.dp)
+                                                            .clip(RoundedCornerShape(5.dp))
+                                                    )
+                                                    Spacer(modifier = Modifier.width(8.dp))
+                                                }
+                                                Column(modifier = Modifier.weight(1f)) {
+                                                    Text(
+                                                        text = app.label,
+                                                        style = MaterialTheme.typography.labelMedium,
+                                                        color = palette.textPrimary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                    Text(
+                                                        text = app.packageName,
+                                                        style = MaterialTheme.typography.labelSmall,
+                                                        color = palette.textSecondary,
+                                                        maxLines = 1,
+                                                        overflow = TextOverflow.Ellipsis
+                                                    )
+                                                }
+                                                Text("Bind", style = MaterialTheme.typography.labelSmall, color = palette.accent, fontWeight = FontWeight.Bold)
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Built-in Thor Engine Libretro core versions & online update status
+        if (state.bundledCoreStatuses.isNotEmpty()) {
+            item(key = "thor_engine_cores") {
+                val updatesCount = state.bundledCoreStatuses.count { it.updateAvailable }
+                Surface(
+                    color = palette.surface,
+                    shape = RoundedCornerShape(10.dp),
+                    border = BorderStroke(1.dp, if (updatesCount > 0) palette.warning else palette.border),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "Thor Engine Cores (${state.bundledCoreStatuses.size})",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                            Text(
+                                text = if (updatesCount > 0) "$updatesCount update(s)" else "Tap Check Online to verify",
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (updatesCount > 0) palette.warning else palette.textSecondary
+                            )
+                        }
+                        state.bundledCoreStatuses.forEach { core ->
+                            val statusLabel = when {
+                                !core.installed -> "Missing"
+                                core.updateAvailable -> "Update ${core.remoteDate.orEmpty()}"
+                                core.remoteDate != null -> "Up to date (${core.info.bundledDate})"
+                                else -> "Built ${core.info.bundledDate}"
+                            }
+                            val statusColor = when {
+                                !core.installed -> palette.danger
+                                core.updateAvailable -> palette.warning
+                                core.remoteDate != null -> palette.success
+                                else -> palette.textSecondary
+                            }
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                Text(
+                                    text = "${core.info.platformLabel} • ${core.info.displayName}",
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textPrimary,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = statusLabel,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = statusColor,
+                                    fontWeight = if (core.updateAvailable) FontWeight.Bold else FontWeight.Normal
+                                )
                             }
                         }
                     }
@@ -1731,6 +1955,8 @@ private fun LibraryTab(
     }
     actions += { if (!state.isScanning) viewModel.rescanLibrary(userTriggered = true) }
     actions += { onPickRomFolder() }
+    actions += { viewModel.createDefaultRomFolders() }
+    actions += { viewModel.setHideDuplicateRoms(!state.settings.hideDuplicateRoms) }
     actions += { onOpenHomeSettings() }
     actions += { viewModel.clearBoxartCache() }
     actions += { viewModel.backupSettingsToStorage() }
@@ -2103,6 +2329,21 @@ private fun LibraryTab(
             }
         }
 
+        val createFoldersIdx = cursor++
+        SettingsFocusBox(focused = isFocused(createFoldersIdx), shape = RoundedCornerShape(20.dp)) {
+            OutlinedButton(
+                onClick = {
+                    viewModel.setSettingsFocusIndex(createFoldersIdx)
+                    viewModel.createDefaultRomFolders()
+                },
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.FolderOpen, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Create Default Platform Folders", fontSize = 12.sp, color = palette.textPrimary)
+            }
+        }
+
         if (state.isScanning || state.lastRescanSummary != null) {
             Text(
                 text = if (state.isScanning) "Scanning ROM folders..." else state.lastRescanSummary.orEmpty(),
@@ -2111,6 +2352,48 @@ private fun LibraryTab(
                 fontWeight = FontWeight.SemiBold,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+        }
+
+        val dedupIdx = cursor++
+        SettingsFocusBox(focused = isFocused(dedupIdx), shape = RoundedCornerShape(10.dp)) {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(1.dp, palette.border),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clickable {
+                        viewModel.setSettingsFocusIndex(dedupIdx)
+                        viewModel.setHideDuplicateRoms(!state.settings.hideDuplicateRoms)
+                    }
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.SpaceBetween
+                ) {
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = "Hide Duplicate ROMs",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                        Text(
+                            text = "Keep best region/format when multiple versions exist",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                    Switch(
+                        checked = state.settings.hideDuplicateRoms,
+                        onCheckedChange = {
+                            viewModel.setSettingsFocusIndex(dedupIdx)
+                            viewModel.setHideDuplicateRoms(it)
+                        }
+                    )
+                }
+            }
         }
 
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {

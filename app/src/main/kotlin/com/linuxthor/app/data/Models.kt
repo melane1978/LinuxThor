@@ -67,6 +67,7 @@ data class EmulatorOption(
 )
 
 enum class EmulatorLaunchMode {
+    BUILT_IN_LIBRETRO,
     RETROARCH,
     AZAHAR,
     MELONDS,
@@ -162,6 +163,7 @@ data class UserSettings(
     val layoutMode: GameLayoutMode = GameLayoutMode.CAROUSEL,
     val singleScreenMode: Boolean = false,
     val nowPlayingBottomScreen: Boolean = true,
+    val hideDuplicateRoms: Boolean = true,
     val uiClickSoundsEnabled: Boolean = false,
     val hapticsEnabled: Boolean = false,
     val bgmEnabled: Boolean = false,
