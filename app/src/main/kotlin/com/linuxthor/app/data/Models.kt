@@ -74,6 +74,7 @@ enum class EmulatorLaunchMode {
     DOLPHIN,
     PPSSPP,
     NETHERSX2,
+    DUCKSTATION,
     CEMU,
     GENERIC_VIEW,
     CUSTOM_INTENT

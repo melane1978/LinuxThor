@@ -88,7 +88,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.3.1",
+    val currentVersion: String = "1.3.2",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,

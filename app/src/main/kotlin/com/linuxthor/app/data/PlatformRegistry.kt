@@ -422,7 +422,7 @@ object PlatformRegistry {
                     id = "duckstation",
                     displayName = "DuckStation",
                     packageNames = listOf("com.github.stenzek.duckstation"),
-                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    launchMode = EmulatorLaunchMode.DUCKSTATION,
                     isRecommended = true,
                     recommendationReason = "Best PS1 emulator: PGXP geometry fix & crisp Vulkan upscaling",
                     downloadUrl = "https://github.com/stenzek/duckstation/releases",
