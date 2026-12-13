@@ -119,12 +119,23 @@ object EmulatorLauncher {
             EmulatorLaunchMode.PPSSPP -> listOf(
                 buildPpssppIntent(pkg, canonicalFile, preferredUri)
             )
-            EmulatorLaunchMode.NETHERSX2 -> listOf(
-                // NetherSX2/AetherSX2 FileHelper.statFile() expects a DocumentsContract tree URI
-                // or canonical path (FileProvider's 1-column cursor triggers CursorWindow errors).
-                buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = false),
-                buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = true)
-            )
+            EmulatorLaunchMode.NETHERSX2 -> {
+                clearHungBackgroundEmulator(context, option)
+                listOf(
+                    // NetherSX2/AetherSX2 FileHelper.statFile() expects a DocumentsContract tree URI
+                    // or canonical path (FileProvider's 1-column cursor triggers CursorWindow errors).
+                    buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = false),
+                    buildNetherSx2Intent(pkg, canonicalFile, safUri, useMainActivity = true)
+                )
+            }
+            EmulatorLaunchMode.DUCKSTATION -> {
+                clearHungBackgroundEmulator(context, option)
+                listOf(
+                    // DuckStation uses the same SAF bootPath convention as NetherSX2/AetherSX2.
+                    buildDuckStationIntent(pkg, canonicalFile, safUri, useMainActivity = false),
+                    buildDuckStationIntent(pkg, canonicalFile, safUri, useMainActivity = true)
+                )
+            }
             EmulatorLaunchMode.CEMU -> listOf(
                 buildCemuIntent(pkg, canonicalFile, preferredUri)
             )
@@ -139,6 +150,7 @@ object EmulatorLauncher {
         // Try emulator-specific direct launch intents first
         val grantUri = if (
             option.launchMode == EmulatorLaunchMode.NETHERSX2 ||
+            option.launchMode == EmulatorLaunchMode.DUCKSTATION ||
             option.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO
         ) null else contentUri
         for (intent in candidateIntents) {
@@ -254,17 +266,46 @@ object EmulatorLauncher {
         targetUri: Uri?,
         useMainActivity: Boolean
     ): Intent {
-        val bootTarget = targetUri?.toString() ?: romFile.absolutePath
         val activity = if (useMainActivity) {
             "xyz.aethersx2.android.MainActivity"
         } else {
             "xyz.aethersx2.android.EmulationActivity"
         }
+        return buildSafBootIntent(pkg, activity, romFile, targetUri)
+    }
+
+    private fun buildDuckStationIntent(
+        pkg: String,
+        romFile: File,
+        targetUri: Uri?,
+        useMainActivity: Boolean
+    ): Intent {
+        val activity = if (useMainActivity) {
+            "com.github.stenzek.duckstation.MainActivity"
+        } else {
+            "com.github.stenzek.duckstation.EmulationActivity"
+        }
+        return buildSafBootIntent(pkg, activity, romFile, targetUri)
+    }
+
+    /** Shared direct-boot Intent for SAF-based emulators (NetherSX2 & DuckStation). */
+    private fun buildSafBootIntent(
+        pkg: String,
+        activity: String,
+        romFile: File,
+        targetUri: Uri?
+    ): Intent {
+        val bootTarget = targetUri?.toString() ?: romFile.absolutePath
         return Intent(Intent.ACTION_MAIN).apply {
             component = ComponentName(pkg, activity)
             putExtra("bootPath", bootTarget)
             targetUri?.let { putExtra("bootUri", it.toString()) }
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            addFlags(
+                Intent.FLAG_ACTIVITY_NEW_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TASK or
+                    Intent.FLAG_ACTIVITY_CLEAR_TOP or
+                    Intent.FLAG_GRANT_READ_URI_PERMISSION
+            )
         }
     }
 
@@ -311,21 +352,48 @@ object EmulatorLauncher {
     }
 
     /**
+     * Resolves exact on-disk casing for each path segment under [volumeRoot] so Android SAF URIs
+     * (which are case-sensitive, e.g. primary:Roms vs primary:ROMs) match granted tree permissions.
+     */
+    internal fun resolveExactCaseRelativePath(volumeRoot: File, relPath: String): String {
+        if (!volumeRoot.isDirectory) return relPath
+        var current = volumeRoot
+        val resolved = ArrayList<String>()
+        for (segment in relPath.split('/').filter { it.isNotEmpty() }) {
+            val match = current.listFiles()?.firstOrNull { it.name.equals(segment, ignoreCase = true) }
+            if (match != null) {
+                resolved += match.name
+                current = match
+            } else {
+                resolved += segment
+                current = File(current, segment)
+            }
+        }
+        return if (resolved.isEmpty()) relPath else resolved.joinToString("/")
+    }
+
+    private fun splitStorageVolume(path: String): Triple<String, String, File>? = when {
+        path.startsWith("/storage/emulated/0/") ->
+            Triple("primary", path.removePrefix("/storage/emulated/0/"), File("/storage/emulated/0"))
+        path.startsWith("/storage/") -> {
+            val rest = path.removePrefix("/storage/")
+            val slash = rest.indexOf('/')
+            if (slash <= 0) null
+            else {
+                val vol = rest.substring(0, slash)
+                Triple(vol, rest.substring(slash + 1), File("/storage/$vol"))
+            }
+        }
+        else -> null
+    }
+
+    /**
      * Builds a SAF tree-scoped document URI (e.g. .../tree/primary%3ARoms/document/primary%3ARoms%2Fps2%2Fgame.chd)
      * matching the folder permission style used by NetherSX2/AetherSX2 and DuckStation.
      */
     fun buildExternalTreeDocumentUri(file: File): Uri? {
-        val path = file.absolutePath
-        val (volume, relPath) = when {
-            path.startsWith("/storage/emulated/0/") -> "primary" to path.removePrefix("/storage/emulated/0/")
-            path.startsWith("/storage/") -> {
-                val rest = path.removePrefix("/storage/")
-                val slash = rest.indexOf('/')
-                if (slash <= 0) return null
-                rest.substring(0, slash) to rest.substring(slash + 1)
-            }
-            else -> return null
-        }
+        val (volume, rawRelPath, volumeRoot) = splitStorageVolume(file.absolutePath) ?: return null
+        val relPath = resolveExactCaseRelativePath(volumeRoot, rawRelPath)
         val topFolderEnd = relPath.indexOf('/')
         if (topFolderEnd <= 0) return null
         val treeId = "$volume:${relPath.substring(0, topFolderEnd)}"
@@ -339,19 +407,9 @@ object EmulatorLauncher {
      * Fallback ExternalStorageProvider SAF document URI if FileProvider cannot wrap a file.
      */
     private fun buildExternalDocumentUri(file: File): Uri? {
-        val path = file.absolutePath
-        val primaryPrefix = "/storage/emulated/0/"
-        val storagePrefix = "/storage/"
-        val docId = when {
-            path.startsWith(primaryPrefix) -> "primary:${path.removePrefix(primaryPrefix)}"
-            path.startsWith(storagePrefix) -> {
-                val rest = path.removePrefix(storagePrefix)
-                val slash = rest.indexOf('/')
-                if (slash <= 0) return null
-                "${rest.substring(0, slash)}:${rest.substring(slash + 1)}"
-            }
-            else -> return null
-        }
+        val (volume, rawRelPath, volumeRoot) = splitStorageVolume(file.absolutePath) ?: return null
+        val relPath = resolveExactCaseRelativePath(volumeRoot, rawRelPath)
+        val docId = "$volume:$relPath"
         return Uri.parse("content://com.android.externalstorage.documents/document/${Uri.encode(docId)}")
     }
 

@@ -813,4 +813,34 @@ class LinuxThorUnitTest {
         assertEquals(com.linuxthor.app.data.EmulatorLaunchMode.BUILT_IN_LIBRETRO, customCore.launchMode)
         assertTrue(customCore.packageNames.isEmpty())
     }
+
+    @Test
+    fun safPathResolution_preservesExactOnDiskFolderCasing() {
+        val tempVolume = createTempDirectory("linuxthor_saf_case_test").toFile()
+        try {
+            val ps2Dir = File(tempVolume, "Roms/ps2").apply { mkdirs() }
+            File(ps2Dir, "Grand Theft Auto III.chd").writeText("chd")
+
+            // Exact-case root lookup preserves "Roms" even when queried as "ROMs"
+            val matchedRoot = RomScanner.findDirectoryExactCase(tempVolume, "ROMs")
+            assertNotNull(matchedRoot)
+            assertEquals("Roms", matchedRoot!!.name)
+
+            // Relative path resolver fixes mismatched casing for SAF tree URIs
+            val resolved = com.linuxthor.app.launcher.EmulatorLauncher.resolveExactCaseRelativePath(
+                tempVolume,
+                "ROMs/PS2/grand theft auto iii.chd"
+            )
+            assertEquals("Roms/ps2/Grand Theft Auto III.chd", resolved)
+
+            // DuckStation PS1 uses direct SAF boot mode
+            val psx = PlatformRegistry.findById("psx")
+            assertEquals(
+                com.linuxthor.app.data.EmulatorLaunchMode.DUCKSTATION,
+                psx?.emulators?.firstOrNull()?.launchMode
+            )
+        } finally {
+            tempVolume.deleteRecursively()
+        }
+    }
 }

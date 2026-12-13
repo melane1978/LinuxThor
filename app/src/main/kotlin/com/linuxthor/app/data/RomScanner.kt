@@ -21,30 +21,36 @@ object RomScanner {
     private val multiSpaceRegex = Regex("\\s{2,}")
     private val REVISION_REGEX = Regex("""\(rev\s*([0-9]+)|\bv([0-9]+)\.""")
 
+    /** Finds a child directory matching [targetName] case-insensitively, preserving exact disk casing. */
+    internal fun findDirectoryExactCase(parent: File, targetName: String): File? {
+        if (!parent.isDirectory) return null
+        val listed = parent.listFiles()?.firstOrNull {
+            it.isDirectory && it.name.equals(targetName, ignoreCase = true)
+        }
+        if (listed != null) return listed
+        val direct = File(parent, targetName)
+        return if (direct.isDirectory && direct.canRead()) direct else null
+    }
+
     /**
-     * Detects common ROMs root directories on Android internal storage and microSD cards.
+     * Detects common ROMs root directories on Android internal storage and microSD cards,
+     * preserving exact on-disk folder casing (critical for case-sensitive SAF permissions).
      */
     fun detectDefaultRomRoots(): List<String> {
-        val candidates = mutableListOf<File>()
-        val internal = File("/storage/emulated/0")
-        candidates += File(internal, "ROMs")
-        candidates += File(internal, "Roms")
-        candidates += File(internal, "roms")
+        val rootsToCheck = mutableListOf(File("/storage/emulated/0"))
 
         // Also inspect mounted external SD cards under /storage/<VOLUME_ID>
-        val storageRoot = File("/storage")
-        storageRoot.listFiles()?.forEach { dir ->
+        File("/storage").listFiles()?.forEach { dir ->
             if (dir.isDirectory && dir.name != "emulated" && dir.name != "self") {
-                candidates += File(dir, "ROMs")
-                candidates += File(dir, "Roms")
-                candidates += File(dir, "roms")
+                rootsToCheck += dir
             }
         }
 
-        val found = candidates
-            .filter { it.exists() && it.isDirectory && it.canRead() }
-            .distinctBy { file -> runCatching { file.canonicalPath.lowercase() }.getOrElse { file.absolutePath.lowercase() } }
-            .map { file -> runCatching { file.canonicalPath }.getOrElse { file.absolutePath } }
+        val found = rootsToCheck
+            .mapNotNull { parent -> findDirectoryExactCase(parent, "ROMs") }
+            .filter { it.canRead() }
+            .distinctBy { it.absolutePath.lowercase() }
+            .map { it.absolutePath }
 
         return if (found.isNotEmpty()) found else listOf("/storage/emulated/0/ROMs")
     }
