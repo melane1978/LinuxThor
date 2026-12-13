@@ -843,4 +843,35 @@ class LinuxThorUnitTest {
             tempVolume.deleteRecursively()
         }
     }
+
+    @Test
+    fun thorUiState_withTransientPanelsClearedClosesOpenResultsButKeepsActiveDownloads() {
+        val openState = com.linuxthor.app.state.ThorUiState(
+            showCoreStatuses = true,
+            lastRescanSummary = "Scanned 500 games",
+            lastBackupSummary = "Saved backup",
+            lastBiosCheckSummary = "1 missing",
+            statusMessage = "Online check OK",
+            emulatorAdvisor = com.linuxthor.app.state.EmulatorAdvisorState(statusText = "Online check OK"),
+            appUpdate = com.linuxthor.app.state.AppUpdateState(
+                currentVersion = "1.3.2",
+                updateAvailable = true,
+                statusText = "Update v1.3.3 available"
+            )
+        )
+        val cleared = openState.withTransientPanelsCleared()
+        assertEquals(false, cleared.showCoreStatuses)
+        assertEquals(null, cleared.lastRescanSummary)
+        assertEquals(null, cleared.lastBackupSummary)
+        assertEquals(null, cleared.lastBiosCheckSummary)
+        assertEquals(null, cleared.statusMessage)
+        assertEquals(null, cleared.emulatorAdvisor.statusText)
+        assertEquals(false, cleared.appUpdate.updateAvailable)
+
+        // Active download stays visible when switching tabs
+        val downloading = openState.copy(
+            appUpdate = openState.appUpdate.copy(isDownloading = true, downloadProgress = 0.5f)
+        )
+        assertTrue(downloading.withTransientPanelsCleared().appUpdate.isDownloading)
+    }
 }

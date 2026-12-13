@@ -1534,15 +1534,17 @@ private fun EmulatorsTab(
             }
         }
 
-        // Built-in Thor Engine Libretro core versions & online update status
+        // Built-in Thor Engine Libretro core versions & online update status (collapsible; auto-closes on tab switch)
         if (state.bundledCoreStatuses.isNotEmpty()) {
             item(key = "thor_engine_cores") {
                 val updatesCount = state.bundledCoreStatuses.count { it.updateAvailable }
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (updatesCount > 0) palette.warning else palette.border),
-                    modifier = Modifier.fillMaxWidth()
+                    border = BorderStroke(1.dp, if (updatesCount > 0 && state.showCoreStatuses) palette.warning else palette.border),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clickable { viewModel.toggleCoreStatusesPanel() }
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
@@ -1560,43 +1562,49 @@ private fun EmulatorsTab(
                                 fontWeight = FontWeight.Bold
                             )
                             Text(
-                                text = if (updatesCount > 0) "$updatesCount update(s)" else "Tap Check Online to verify",
+                                text = when {
+                                    updatesCount > 0 -> "$updatesCount update(s) ${if (state.showCoreStatuses) "▴" else "▾"}"
+                                    state.showCoreStatuses -> "Hide ▴"
+                                    else -> "Tap to view ▾"
+                                },
                                 style = MaterialTheme.typography.labelSmall,
                                 color = if (updatesCount > 0) palette.warning else palette.textSecondary
                             )
                         }
-                        state.bundledCoreStatuses.forEach { core ->
-                            val statusLabel = when {
-                                !core.installed -> "Missing"
-                                core.updateAvailable -> "Update ${core.remoteDate.orEmpty()}"
-                                core.remoteDate != null -> "Up to date (${core.info.bundledDate})"
-                                else -> "Built ${core.info.bundledDate}"
-                            }
-                            val statusColor = when {
-                                !core.installed -> palette.danger
-                                core.updateAvailable -> palette.warning
-                                core.remoteDate != null -> palette.success
-                                else -> palette.textSecondary
-                            }
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.SpaceBetween,
-                                verticalAlignment = Alignment.CenterVertically
-                            ) {
-                                Text(
-                                    text = "${core.info.platformLabel} • ${core.info.displayName}",
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = palette.textPrimary,
-                                    maxLines = 1,
-                                    overflow = TextOverflow.Ellipsis,
-                                    modifier = Modifier.weight(1f)
-                                )
-                                Text(
-                                    text = statusLabel,
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = statusColor,
-                                    fontWeight = if (core.updateAvailable) FontWeight.Bold else FontWeight.Normal
-                                )
+                        if (state.showCoreStatuses) {
+                            state.bundledCoreStatuses.forEach { core ->
+                                val statusLabel = when {
+                                    !core.installed -> "Missing"
+                                    core.updateAvailable -> "Update ${core.remoteDate.orEmpty()}"
+                                    core.remoteDate != null -> "Up to date (${core.info.bundledDate})"
+                                    else -> "Built ${core.info.bundledDate}"
+                                }
+                                val statusColor = when {
+                                    !core.installed -> palette.danger
+                                    core.updateAvailable -> palette.warning
+                                    core.remoteDate != null -> palette.success
+                                    else -> palette.textSecondary
+                                }
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Text(
+                                        text = "${core.info.platformLabel} • ${core.info.displayName}",
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = palette.textPrimary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                    Text(
+                                        text = statusLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = statusColor,
+                                        fontWeight = if (core.updateAvailable) FontWeight.Bold else FontWeight.Normal
+                                    )
+                                }
                             }
                         }
                     }

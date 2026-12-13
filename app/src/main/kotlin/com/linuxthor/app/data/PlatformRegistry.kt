@@ -121,7 +121,7 @@ object PlatformRegistry {
                     displayName = "DraStic DS",
                     packageNames = listOf("com.dsemu.drastic"),
                     launchMode = EmulatorLaunchMode.GENERIC_VIEW,
-                    downloadUrl = "https://play.google.com/store/apps/details?id=com.dsemu.drastic"
+                    recommendationReason = "Discontinued on Play Store (supported if already installed)"
                 ),
                 retroArch64("ra_melonds", "melonDS DS", "melondsds_libretro_android.so"),
                 retroArch64("ra_desmume", "DeSmuME", "desmume_libretro_android.so")

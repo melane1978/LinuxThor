@@ -88,7 +88,7 @@ data class ArtworkSyncState(
 }
 
 data class AppUpdateState(
-    val currentVersion: String = "1.3.2",
+    val currentVersion: String = "1.3.3",
     val isChecking: Boolean = false,
     val isDownloading: Boolean = false,
     val downloadProgress: Float = 0f,
@@ -166,6 +166,7 @@ data class ThorUiState(
     val biosStatusReport: List<PlatformBiosStatus> = emptyList(),
     val emulatorAdvisor: EmulatorAdvisorState = EmulatorAdvisorState(),
     val bundledCoreStatuses: List<CoreUpdateStatus> = emptyList(),
+    val showCoreStatuses: Boolean = false,
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
     val topScreenResumed: Boolean = true,
@@ -186,6 +187,33 @@ data class ThorUiState(
     val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
     val customConfigVersion: Int = 0
 ) {
+    /** Clears transient result panels/prompts when switching tabs without interrupting active jobs. */
+    fun withTransientPanelsCleared(): ThorUiState = copy(
+        showCoreStatuses = false,
+        lastRescanSummary = null,
+        lastAutoSelectSummary = null,
+        lastBackupSummary = null,
+        lastBiosCheckSummary = null,
+        biosStatusReport = emptyList(),
+        statusMessage = null,
+        gameMenuTarget = null,
+        corruptedRomTarget = null,
+        corruptedRescanTargets = emptyList(),
+        missingBiosPrompt = null,
+        launchTroubleshootPrompt = null,
+        emulatorAdvisor = if (!emulatorAdvisor.isChecking && emulatorAdvisor.downloadingEmulatorId == null) {
+            emulatorAdvisor.copy(statusText = null)
+        } else {
+            emulatorAdvisor
+        },
+        appUpdate = if (!appUpdate.isChecking && !appUpdate.isDownloading) {
+            AppUpdateState(currentVersion = appUpdate.currentVersion)
+        } else {
+            appUpdate
+        },
+        artworkSync = if (!artworkSync.isSyncing) ArtworkSyncState() else artworkSync
+    )
+
     /**
      * Whether the bottom screen should currently render the Now Playing companion
      * (instead of the regular Pods menu) while a game or app runs on the top display.
@@ -650,8 +678,15 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         val clamped = tabIndex.coerceIn(0, 2)
         if (_uiState.value.settingsSubTab != clamped) {
             triggerNavFeedback()
+            _uiState.update {
+                it.withTransientPanelsCleared().copy(settingsSubTab = clamped, settingsFocusIndex = 0)
+            }
         }
-        _uiState.update { it.copy(settingsSubTab = clamped, settingsFocusIndex = 0) }
+    }
+
+    fun toggleCoreStatusesPanel() {
+        triggerNavFeedback()
+        _uiState.update { it.copy(showCoreStatuses = !it.showCoreStatuses) }
     }
 
     fun cycleSettingsSubTab(delta: Int) {
@@ -1126,7 +1161,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun selectPod(pod: BottomPod) {
         triggerNavFeedback()
         _uiState.update {
-            it.copy(
+            val base = if (it.activePod != pod) it.withTransientPanelsCleared() else it
+            base.copy(
                 activePod = pod,
                 selectedGameIndex = 0,
                 settingsFocusIndex = 0,
@@ -1782,7 +1818,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                         statusText = summary,
                         cache = result.cache
                     ),
-                    bundledCoreStatuses = coreStatuses
+                    bundledCoreStatuses = coreStatuses,
+                    showCoreStatuses = true
                 )
             }
             postStatus(summary)
