@@ -874,4 +874,70 @@ class LinuxThorUnitTest {
         )
         assertTrue(downloading.withTransientPanelsCleared().appUpdate.isDownloading)
     }
+
+    @Test
+    fun romScanner_discoversUnknownGameFoldersAndShowsExistingEmptyFolders() {
+        val tempRoot = createTempDirectory("linuxthor_auto_folders_test").toFile()
+        try {
+            PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+
+            val switchDir = File(tempRoot, "switch").apply { mkdirs() }
+            File(switchDir, "Breath of the Wild.nsp").writeText("nsp")
+            File(switchDir, "Mario Kart 8.nsz").writeText("nsz")
+
+            val xboxDir = File(tempRoot, "xbox_classic").apply { mkdirs() }
+            File(xboxDir, "Halo Combat Evolved.xiso").writeText("xiso")
+            File(xboxDir, "readme.txt").writeText("ignored metadata")
+
+            // Empty newly created unknown folder + ignored utility/hidden folders
+            File(tempRoot, "ps_vita").mkdirs()
+            File(tempRoot, "bios").apply { mkdirs() }.also { File(it, "scph1001.bin").writeText("bios") }
+            File(tempRoot, ".hidden_dir").apply { mkdirs() }.also { File(it, "secret.iso").writeText("x") }
+
+            val discovered = RomScanner.discoverUnknownFolderPlatforms(listOf(tempRoot.absolutePath))
+            val discoveredIds = discovered.map { it.id }.toSet()
+            assertEquals(setOf("xbox_classic", "ps_vita"), discoveredIds)
+
+            PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig(), discovered)
+            val scanned = RomScanner.scan(listOf(tempRoot.absolutePath))
+
+            assertEquals(2, scanned["switch"]?.size)
+            assertEquals(1, scanned["xbox_classic"]?.size)
+            assertEquals("Halo Combat Evolved", scanned["xbox_classic"]?.first()?.cleanTitle)
+            assertTrue(scanned.containsKey("ps_vita"))
+            assertEquals(0, scanned["ps_vita"]?.size)
+            assertEquals(null, scanned["bios"])
+
+            // Visible platforms list non-empty folders first, followed by newly created empty folders
+            val uiState = com.linuxthor.app.state.ThorUiState(gamesByPlatform = scanned)
+            val visibleIds = uiState.visiblePlatforms.map { it.id }
+            assertEquals(listOf("switch", "xbox_classic", "ps_vita"), visibleIds)
+        } finally {
+            PlatformRegistry.applyCustomConfig(com.linuxthor.app.data.CustomThorConfig())
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun romScanner_libraryFingerprintDetectsNewFoldersAndGames() {
+        val tempRoot = createTempDirectory("linuxthor_fp_test").toFile()
+        try {
+            val n3dsDir = File(tempRoot, "n3ds").apply { mkdirs() }
+            File(n3dsDir, "Ocarina of Time 3D.cci").writeText("3ds")
+
+            val fp1 = RomScanner.computeLibraryFingerprint(listOf(tempRoot.absolutePath))
+            val fp1Repeat = RomScanner.computeLibraryFingerprint(listOf(tempRoot.absolutePath))
+            assertEquals(fp1, fp1Repeat)
+
+            val switchDir = File(tempRoot, "switch").apply { mkdirs() }
+            val fp2 = RomScanner.computeLibraryFingerprint(listOf(tempRoot.absolutePath))
+            assertTrue(fp1 != fp2)
+
+            File(switchDir, "Breath of the Wild.nsp").writeText("nsp-payload")
+            val fp3 = RomScanner.computeLibraryFingerprint(listOf(tempRoot.absolutePath))
+            assertTrue(fp2 != fp3)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

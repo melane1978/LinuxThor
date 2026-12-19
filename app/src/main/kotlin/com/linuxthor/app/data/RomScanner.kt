@@ -17,6 +17,31 @@ object RomScanner {
         "logs", "log", "config", "shader", "shaders", "thumbnails", "overlays"
     )
 
+    // Top-level utility folders under ROMs/ that should not be auto-registered as game platforms
+    private val ignoredRootFolderNames = ignoredSubdirectoryNames + setOf(
+        "themes", "theme", "android", "lost+found", "firmware", "keys",
+        "backup", "backups", "temp", "tmp", "trash", "recycle", "docs"
+    )
+
+    // Non-game file extensions excluded when scanning auto-discovered custom folders
+    private val nonGameExtensions = setOf(
+        "txt", "nfo", "md", "pdf", "doc", "docx",
+        "jpg", "jpeg", "png", "webp", "gif", "bmp", "svg", "ico",
+        "mp4", "mkv", "avi", "webm", "mp3", "ogg", "wav", "flac",
+        "xml", "json", "yaml", "yml", "cfg", "ini", "conf", "log",
+        "sav", "srm", "state", "mcr", "eep", "fla", "rtc", "sra",
+        "dat", "db", "sqlite", "bak", "tmp", "part", "crdownload",
+        "ds_store", "url", "lnk", "sh", "bat", "py"
+    )
+
+    private val discoveredPaletteHex = longArrayOf(
+        0xFF38BDF8, 0xFF22C55E, 0xFFF97316, 0xFFA855F7,
+        0xFFEC4899, 0xFF14B8A6, 0xFFFACC15, 0xFF6366F1
+    )
+
+    private val nonSlugCharsRegex = Regex("[^a-z0-9]+")
+    private val folderWordSplitRegex = Regex("[_\\-\\s]+")
+
     private val tagBracketRegex = Regex("\\s*[\\(\\[][^\\)\\]]*[\\)\\]]")
     private val multiSpaceRegex = Regex("\\s{2,}")
     private val REVISION_REGEX = Regex("""\(rev\s*([0-9]+)|\bv([0-9]+)\.""")
@@ -195,7 +220,12 @@ object RomScanner {
 
             if (!entry.isFile) continue
             val ext = entry.extension.lowercase()
-            if (ext !in platform.extensions) continue
+            val matchesExtension = if (platform.extensions.isEmpty()) {
+                ext.isNotBlank() && ext !in nonGameExtensions
+            } else {
+                ext in platform.extensions
+            }
+            if (!matchesExtension) continue
             val path = entry.absolutePath
             if (!seenPaths.add(path)) continue
 
@@ -217,6 +247,147 @@ object RomScanner {
                 fileSizeBytes = entry.length()
             )
         }
+    }
+
+    /**
+     * Discovers unknown game subfolders directly under the configured ROM root directories
+     * so newly created console/game folders appear automatically without editing JSON configs.
+     */
+    fun discoverUnknownFolderPlatforms(
+        rootPaths: List<String>,
+        existingPlatforms: List<PlatformSpec> = PlatformRegistry.platforms
+    ): List<PlatformSpec> {
+        val knownAliases = HashSet<String>()
+        val knownIds = HashSet<String>()
+        for (spec in existingPlatforms) {
+            knownIds += spec.id.lowercase()
+            knownAliases += spec.id.lowercase()
+            for (alias in spec.folderAliases) {
+                knownAliases += alias.lowercase()
+            }
+        }
+
+        val discovered = mutableListOf<PlatformSpec>()
+        for (rootPath in rootPaths) {
+            val rootDir = File(rootPath)
+            if (!rootDir.exists() || !rootDir.isDirectory) continue
+
+            val subdirs = rootDir.listFiles()
+                ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase() }
+                ?: continue
+
+            for (sub in subdirs) {
+                val rawName = sub.name.trim()
+                val lower = rawName.lowercase()
+                if (lower.isBlank() || lower in ignoredRootFolderNames || lower in knownAliases) {
+                    continue
+                }
+
+                val slug = lower
+                    .replace(nonSlugCharsRegex, "_")
+                    .trim('_')
+                    .ifBlank { continue }
+                if (slug in knownIds) continue
+
+                knownIds += slug
+                knownAliases += lower
+
+                val displayFull = formatDiscoveredFolderTitle(rawName)
+                val shortLabel = formatDiscoveredShortName(rawName, slug)
+                val color = discoveredPaletteHex[Math.floorMod(slug.hashCode(), discoveredPaletteHex.size)]
+
+                discovered += PlatformSpec(
+                    id = slug,
+                    shortName = shortLabel,
+                    fullName = displayFull,
+                    folderAliases = listOf(lower),
+                    extensions = emptySet(),
+                    accentColorHex = color,
+                    libretroSystemName = displayFull,
+                    emulators = emptyList()
+                )
+            }
+        }
+        return discovered
+    }
+
+    private fun formatDiscoveredFolderTitle(rawName: String): String {
+        val hasUppercase = rawName.any { it.isUpperCase() }
+        val words = rawName.split(folderWordSplitRegex).filter { it.isNotBlank() }
+        if (words.isEmpty()) return rawName
+        return words.joinToString(" ") { word ->
+            if (hasUppercase) {
+                word
+            } else if (word.length <= 3 && word.all { it.isLetterOrDigit() }) {
+                word.uppercase()
+            } else {
+                word.replaceFirstChar { it.uppercase() }
+            }
+        }
+    }
+
+    private fun formatDiscoveredShortName(rawName: String, slug: String): String {
+        val compact = rawName.replace(folderWordSplitRegex, "").uppercase()
+        val base = compact.ifBlank { slug.uppercase() }
+        return if (base.length <= 8) base else base.take(8)
+    }
+
+    /**
+     * Computes a fast metadata-only fingerprint of all folders and game files under [rootPaths]
+     * so the launcher can detect newly added folders or ROMs on resume without reading file contents.
+     */
+    fun computeLibraryFingerprint(rootPaths: List<String>): Long {
+        var hash = 1125899906842597L // FNV-style 64-bit seed
+        fun mix(value: Long) {
+            hash = (hash * 31L) + value
+        }
+        fun mixString(text: String) {
+            for (ch in text) {
+                hash = (hash * 31L) + ch.code.toLong()
+            }
+            mix(0xFFL)
+        }
+
+        val visitedDirs = HashSet<String>()
+        fun walk(dir: File, depth: Int) {
+            if (depth > MAX_SCAN_DEPTH + 1) return
+            val canonical = runCatching { dir.canonicalPath }.getOrElse { dir.absolutePath }
+            if (!visitedDirs.add(canonical)) return
+
+            val entries = dir.listFiles()
+                ?.filter { !it.name.startsWith(".") }
+                ?.sortedBy { it.name.lowercase() }
+                ?: return
+
+            for (entry in entries) {
+                val lower = entry.name.lowercase()
+                if (entry.isDirectory) {
+                    val ignored = if (depth == 0) {
+                        lower in ignoredRootFolderNames
+                    } else {
+                        lower in ignoredSubdirectoryNames
+                    }
+                    if (ignored) continue
+                    mixString("D:$lower")
+                    mix(entry.lastModified())
+                    walk(entry, depth + 1)
+                } else if (entry.isFile && depth > 0) {
+                    mixString("F:$lower")
+                    mix(entry.length())
+                    mix(entry.lastModified())
+                }
+            }
+        }
+
+        for (rootPath in rootPaths) {
+            val rootDir = File(rootPath)
+            mixString("R:${rootDir.absolutePath}")
+            if (!rootDir.exists() || !rootDir.isDirectory) continue
+            mix(rootDir.lastModified())
+            walk(rootDir, depth = 0)
+        }
+        return hash
     }
 
     /**

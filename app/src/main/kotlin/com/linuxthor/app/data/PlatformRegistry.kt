@@ -587,7 +587,7 @@ object PlatformRegistry {
             shortName = "NSW",
             fullName = "Nintendo Switch",
             folderAliases = listOf("switch", "nsw"),
-            extensions = setOf("nsp", "xci", "nca", "nro"),
+            extensions = setOf("nsp", "xci", "nsz", "xcz", "nca", "nro"),
             accentColorHex = 0xFFEF4444,
             libretroSystemName = "Nintendo - Nintendo Switch",
             emuGenWikiSlug = "Nintendo_Switch_emulators",
@@ -606,6 +606,15 @@ object PlatformRegistry {
                     recommendationReason = "Best Switch performance on Snapdragon 8 Gen 2 + Turnip drivers",
                     downloadUrl = "https://github.com/eden-emulator/Releases/releases",
                     githubRepo = "eden-emulator/Releases"
+                ),
+                EmulatorOption(
+                    id = "peanuts_native",
+                    displayName = "Peanuts Native",
+                    packageNames = listOf("dev.nxnative.android.peanuts"),
+                    launchMode = EmulatorLaunchMode.GENERIC_VIEW,
+                    recommendationReason = "Static ARM64 recompiler for supported Switch titles + Eden Duo support",
+                    downloadUrl = "https://github.com/igawa6/peanuts-native/releases",
+                    githubRepo = "igawa6/peanuts-native"
                 )
             )
         ),
@@ -672,14 +681,23 @@ object PlatformRegistry {
     @Volatile
     private var byId: Map<String, PlatformSpec> = builtInPlatforms.associateBy { it.id }
 
+    @Volatile
+    private var cachedDiscoveredPlatforms: List<PlatformSpec> = emptyList()
+
     val platforms: List<PlatformSpec>
         get() = mergedPlatforms
 
+    val discoveredPlatforms: List<PlatformSpec>
+        get() = cachedDiscoveredPlatforms
+
     /**
-     * Merges user-defined emulators and custom platforms from linuxthor_custom.json
-     * on top of the built-in registry so future systems work without rebuilding the app.
+     * Merges user-defined emulators, custom platforms from linuxthor_custom.json, and
+     * auto-discovered ROM folders on top of the built-in registry so new systems work automatically.
      */
-    fun applyCustomConfig(config: CustomThorConfig) {
+    fun applyCustomConfig(
+        config: CustomThorConfig,
+        discoveredPlatforms: List<PlatformSpec> = emptyList()
+    ) {
         val customByPlatform = config.customEmulators.groupBy { it.platformId.trim().lowercase() }
 
         val updatedBuiltIns = builtInPlatforms.map { spec ->
@@ -694,15 +712,31 @@ object PlatformRegistry {
         }
 
         val existingIds = updatedBuiltIns.map { it.id }.toMutableSet()
+        val existingAliases = updatedBuiltIns
+            .flatMap { it.folderAliases }
+            .map { it.lowercase() }
+            .toMutableSet()
+
         val extraPlatforms = config.customPlatforms.mapNotNull { cp ->
             val spec = cp.toPlatformSpec()
             if (spec.id.isBlank() || spec.id in existingIds) return@mapNotNull null
             existingIds += spec.id
+            spec.folderAliases.forEach { existingAliases += it.lowercase() }
             val extraEmus = customByPlatform[spec.id].orEmpty().map { it.toEmulatorOption() }
             if (extraEmus.isEmpty()) spec else spec.copy(emulators = extraEmus + spec.emulators)
         }
 
-        val combined = updatedBuiltIns + extraPlatforms
+        val autoPlatforms = discoveredPlatforms.mapNotNull { spec ->
+            if (spec.id.isBlank() || spec.id in existingIds) return@mapNotNull null
+            if (spec.folderAliases.any { it.lowercase() in existingAliases }) return@mapNotNull null
+            existingIds += spec.id
+            spec.folderAliases.forEach { existingAliases += it.lowercase() }
+            val extraEmus = customByPlatform[spec.id].orEmpty().map { it.toEmulatorOption() }
+            if (extraEmus.isEmpty()) spec else spec.copy(emulators = extraEmus + spec.emulators)
+        }
+
+        val combined = updatedBuiltIns + extraPlatforms + autoPlatforms
+        cachedDiscoveredPlatforms = autoPlatforms
         mergedPlatforms = combined
         byId = combined.associateBy { it.id }
     }
@@ -721,7 +755,7 @@ object PlatformRegistry {
         "melonds", "drastic", "ppsspp", "duckstation", "aethersx", "nethersx",
         "cemu", "flycast", "redream", "mupen", "m64plus", "pizzaboy", "pizza boy",
         "lemuroid", "myboy", "my boy", "myoldboy", "snes9x", "epsxe", "fpse",
-        "rpcs", "aps3e", "yuzu", "sudachi", "citron", "eden", "vita3k", "dosbox",
+        "rpcs", "aps3e", "yuzu", "sudachi", "citron", "eden", "peanuts", "vita3k", "dosbox",
         "scummvm", "mame", "fbneo", "winlator", "gamehub", "yabasanshiro", "skyemu", "desmume"
     )
 
