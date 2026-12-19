@@ -224,12 +224,17 @@ data class ThorUiState(
             !showBottomMenuDuringGame &&
             (activeGameSession != null || activeAppName != null || activePod != BottomPod.SETTINGS)
     /**
-     * Platforms that contain games first, followed by remaining core platforms so the user always sees their library.
+     * Platforms with games first, followed by any other existing game folders under ROMs/,
+     * falling back to core platforms when no folders have been scanned yet.
      */
     val visiblePlatforms: List<PlatformSpec>
         get() {
             val withGames = PlatformRegistry.platforms.filter { (gamesByPlatform[it.id]?.size ?: 0) > 0 }
-            return if (withGames.isNotEmpty()) withGames else PlatformRegistry.platforms.take(12)
+            val emptyExisting = PlatformRegistry.platforms.filter {
+                it.id in gamesByPlatform && (gamesByPlatform[it.id]?.isEmpty() == true)
+            }
+            val detected = withGames + emptyExisting
+            return if (detected.isNotEmpty()) detected else PlatformRegistry.platforms.take(12)
         }
 
     /**
@@ -337,6 +342,9 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var pendingLaunchCheck: PendingLaunchCheck? = null
+
+    @Volatile
+    private var lastLibraryFingerprint: Long? = null
 
     // Live receiver so newly installed, updated, or removed Android apps appear immediately
     private val packageChangeReceiver = object : BroadcastReceiver() {
@@ -492,6 +500,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         }
         if (granted && !prev) {
             rescanLibrary()
+        } else if (granted) {
+            checkLibraryChangesInBackground()
         }
         // Always sync installed apps & refresh telemetry immediately on return
         loadInstalledApps()
@@ -734,6 +744,20 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         feedback.updateBgm(s.bgmEnabled, s.bgmFilePath)
     }
 
+    /**
+     * Lightweight metadata check on resume so newly added ROM folders or games appear automatically
+     * without requiring a manual Rescan ROMs tap.
+     */
+    private fun checkLibraryChangesInBackground() {
+        if (_uiState.value.isScanning) return
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val fingerprint = RomScanner.computeLibraryFingerprint(roots)
+            if (lastLibraryFingerprint != null && fingerprint == lastLibraryFingerprint) return@launch
+            rescanLibrary(userTriggered = false)
+        }
+    }
+
     fun rescanLibrary(userTriggered: Boolean = false) {
         if (userTriggered) {
             triggerConfirmFeedback()
@@ -745,23 +769,37 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             val roots = currentSettings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
             val customCfg = CustomConfigRepository.load(roots, fallbackDir = appContext.filesDir)
             PlatformRegistry.applyCustomConfig(customCfg)
+            val discovered = RomScanner.discoverUnknownFolderPlatforms(roots)
+            if (discovered.isNotEmpty()) {
+                PlatformRegistry.applyCustomConfig(customCfg, discovered)
+            }
             val cfgPath = CustomConfigRepository.resolveConfigFile(roots, fallbackDir = appContext.filesDir).absolutePath
             val scanned = RomScanner.scan(
                 rootPaths = roots,
                 hiddenIds = currentSettings.hiddenGameIds,
                 deduplicate = currentSettings.hideDuplicateRoms
             )
+            lastLibraryFingerprint = RomScanner.computeLibraryFingerprint(roots)
 
-            // Pick a platform that actually has games if the current one is empty
-            val currentPid = _uiState.value.selectedPlatformId
-            val bestPlatform = if (!scanned[currentPid].isNullOrEmpty()) {
-                currentPid
+            // Preserve current selection on background rescans; otherwise pick a platform with games
+            val prevState = _uiState.value
+            val currentPid = prevState.selectedPlatformId
+            val prevSelectedGameId = prevState.gamesByPlatform[currentPid]?.getOrNull(prevState.selectedGameIndex)?.id
+            val bestPlatform = when {
+                !scanned[currentPid].isNullOrEmpty() -> currentPid
+                !userTriggered && currentPid in scanned -> currentPid
+                else -> PlatformRegistry.platforms.firstOrNull { !scanned[it.id].isNullOrEmpty() }?.id
+                    ?: PlatformRegistry.platforms.firstOrNull { it.id in scanned }?.id
+                    ?: currentPid
+            }
+            val restoredGameIndex = if (!userTriggered && bestPlatform == currentPid && prevSelectedGameId != null) {
+                scanned[bestPlatform]?.indexOfFirst { it.id == prevSelectedGameId }?.takeIf { it >= 0 } ?: 0
             } else {
-                PlatformRegistry.platforms.firstOrNull { !scanned[it.id].isNullOrEmpty() }?.id ?: currentPid
+                0
             }
 
             val totalGames = scanned.values.sumOf { it.size }
-            val consoleCount = scanned.count { it.value.isNotEmpty() }
+            val consoleCount = scanned.size
             val corrupted = if (userTriggered) {
                 scanned.values
                     .flatten()
@@ -779,7 +817,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 it.copy(
                     gamesByPlatform = scanned,
                     selectedPlatformId = bestPlatform,
-                    selectedGameIndex = 0,
+                    selectedGameIndex = restoredGameIndex,
                     isScanning = false,
                     lastRescanSummary = if (userTriggered) summary else it.lastRescanSummary,
                     corruptedRescanTargets = if (userTriggered) corrupted else it.corruptedRescanTargets,
@@ -1975,7 +2013,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 entry = entry,
                 fallbackDir = appContext.filesDir
             )
-            PlatformRegistry.applyCustomConfig(updated)
+            PlatformRegistry.applyCustomConfig(updated, PlatformRegistry.discoveredPlatforms)
             updateSettings { s ->
                 s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to safeId))
             }
@@ -2023,7 +2061,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 entry = entry,
                 fallbackDir = appContext.filesDir
             )
-            PlatformRegistry.applyCustomConfig(updated)
+            PlatformRegistry.applyCustomConfig(updated, PlatformRegistry.discoveredPlatforms)
             updateSettings { s ->
                 s.copy(platformEmulatorOverrides = s.platformEmulatorOverrides + (platformId to safeId))
             }
@@ -2048,7 +2086,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 emulatorId = emulatorId,
                 fallbackDir = appContext.filesDir
             )
-            PlatformRegistry.applyCustomConfig(updated)
+            PlatformRegistry.applyCustomConfig(updated, PlatformRegistry.discoveredPlatforms)
             updateSettings { s ->
                 val overrides = if (s.platformEmulatorOverrides[platformId] == emulatorId) {
                     s.platformEmulatorOverrides - platformId
