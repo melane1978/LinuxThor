@@ -852,6 +852,14 @@ class LinuxThorUnitTest {
             lastBackupSummary = "Saved backup",
             lastBiosCheckSummary = "1 missing",
             statusMessage = "Online check OK",
+            deleteGameTarget = com.linuxthor.app.data.GameItem(
+                id = "nes::/roms/nes/Test.nes",
+                platformId = "nes",
+                filePath = "/roms/nes/Test.nes",
+                fileName = "Test.nes",
+                cleanTitle = "Test",
+                fileSizeBytes = 2048L
+            ),
             emulatorAdvisor = com.linuxthor.app.state.EmulatorAdvisorState(statusText = "Online check OK"),
             appUpdate = com.linuxthor.app.state.AppUpdateState(
                 currentVersion = "1.3.2",
@@ -865,8 +873,16 @@ class LinuxThorUnitTest {
         assertEquals(null, cleared.lastBackupSummary)
         assertEquals(null, cleared.lastBiosCheckSummary)
         assertEquals(null, cleared.statusMessage)
+        assertEquals(null, cleared.deleteGameTarget)
         assertEquals(null, cleared.emulatorAdvisor.statusText)
         assertEquals(false, cleared.appUpdate.updateAvailable)
+
+        // Human-readable ROM size labels used in Delete Game confirmation and status messages
+        assertEquals("0 B", com.linuxthor.app.state.ThorViewModel.formatFileSize(0L))
+        assertEquals("512 B", com.linuxthor.app.state.ThorViewModel.formatFileSize(512L))
+        assertEquals("4 KB", com.linuxthor.app.state.ThorViewModel.formatFileSize(4096L))
+        assertEquals("12.5 MB", com.linuxthor.app.state.ThorViewModel.formatFileSize((12.5 * 1024 * 1024).toLong()))
+        assertEquals("13.48 GB", com.linuxthor.app.state.ThorViewModel.formatFileSize(14_476_256_004L))
 
         // Active download stays visible when switching tabs
         val downloading = openState.copy(
@@ -889,9 +905,13 @@ class LinuxThorUnitTest {
             File(xboxDir, "Halo Combat Evolved.xiso").writeText("xiso")
             File(xboxDir, "readme.txt").writeText("ignored metadata")
 
-            // Empty newly created unknown folder + ignored utility/hidden folders
+            // Empty newly created unknown folder + ignored emulator/utility/hidden folders
             File(tempRoot, "ps_vita").mkdirs()
             File(tempRoot, "bios").apply { mkdirs() }.also { File(it, "scph1001.bin").writeText("bios") }
+            File(tempRoot, "gpu_drivers").mkdirs()
+            File(tempRoot, "nand").apply { mkdirs() }.also { File(it, "data/sysdata").mkdirs() }
+            File(tempRoot, "sdmc").mkdirs()
+            File(tempRoot, "mods").mkdirs()
             File(tempRoot, ".hidden_dir").apply { mkdirs() }.also { File(it, "secret.iso").writeText("x") }
 
             val discovered = RomScanner.discoverUnknownFolderPlatforms(listOf(tempRoot.absolutePath))
@@ -907,6 +927,8 @@ class LinuxThorUnitTest {
             assertTrue(scanned.containsKey("ps_vita"))
             assertEquals(0, scanned["ps_vita"]?.size)
             assertEquals(null, scanned["bios"])
+            assertEquals(null, scanned["gpu_drivers"])
+            assertEquals(null, scanned["nand"])
 
             // Visible platforms list non-empty folders first, followed by newly created empty folders
             val uiState = com.linuxthor.app.state.ThorUiState(gamesByPlatform = scanned)

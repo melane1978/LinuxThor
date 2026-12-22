@@ -190,6 +190,7 @@ data class ThorUiState(
     val oledBlackout: Boolean = false,
     val statusMessage: String? = null,
     val gameMenuTarget: GameItem? = null,
+    val deleteGameTarget: GameItem? = null,
     val corruptedRomTarget: GameItem? = null,
     val corruptedRescanTargets: List<GameItem> = emptyList(),
     val missingBiosPrompt: MissingBiosPrompt? = null,
@@ -209,6 +210,7 @@ data class ThorUiState(
         biosStatusReport = emptyList(),
         statusMessage = null,
         gameMenuTarget = null,
+        deleteGameTarget = null,
         corruptedRomTarget = null,
         corruptedRescanTargets = emptyList(),
         missingBiosPrompt = null,
@@ -1814,6 +1816,60 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         launchGame(game)
     }
 
+    /** Opens the permanent delete confirmation dialog for a game from Game Options. */
+    fun requestDeleteGame(game: GameItem) {
+        triggerNavFeedback()
+        _uiState.update { it.copy(gameMenuTarget = null, deleteGameTarget = game) }
+    }
+
+    /** Dismisses the permanent game deletion confirmation dialog without deleting anything. */
+    fun dismissDeleteGamePrompt() {
+        _uiState.update { it.copy(deleteGameTarget = null) }
+    }
+
+    /**
+     * Permanently deletes a user-selected game ROM file from device storage and
+     * removes it from the active library, favorites, recent list, and per-game overrides.
+     */
+    fun confirmDeleteGame(game: GameItem) {
+        triggerConfirmFeedback()
+        _uiState.update { it.copy(deleteGameTarget = null, gameMenuTarget = null) }
+        viewModelScope.launch(Dispatchers.IO) {
+            val file = File(game.filePath)
+            val fileSize = if (file.exists()) file.length() else game.fileSizeBytes
+            val deleted = !file.exists() || runCatching { file.delete() }.getOrDefault(false)
+            if (!deleted) {
+                postStatus("Could not delete ${game.fileName} (check storage permission)")
+                return@launch
+            }
+            updateSettings { s ->
+                s.copy(
+                    favoriteGameIds = s.favoriteGameIds - game.id,
+                    recentGameIds = s.recentGameIds.filterNot { it == game.id },
+                    hiddenGameIds = s.hiddenGameIds - game.id,
+                    gameEmulatorOverrides = s.gameEmulatorOverrides - game.id
+                )
+            }
+            _uiState.update { state ->
+                val updatedMap = state.gamesByPlatform.toMutableMap()
+                val remaining = updatedMap[game.platformId].orEmpty().filterNot { it.id == game.id }
+                updatedMap[game.platformId] = remaining
+                val newPlatformGames = updatedMap[state.selectedPlatformId].orEmpty()
+                val clampedIndex = if (newPlatformGames.isEmpty()) {
+                    0
+                } else {
+                    state.selectedGameIndex.coerceIn(0, newPlatformGames.lastIndex)
+                }
+                state.copy(
+                    gamesByPlatform = updatedMap,
+                    selectedGameIndex = clampedIndex
+                )
+            }
+            val freedLabel = if (fileSize > 0L) " (${formatFileSize(fileSize)} freed)" else ""
+            postStatus("Deleted ${game.cleanTitle}$freedLabel")
+        }
+    }
+
     /**
      * Permanently deletes a confirmed corrupted/zero-filled ROM file and immediately
      * removes it from the active library, favorites, and recent games lists.
@@ -2607,6 +2663,20 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 }
             }
             return result
+        }
+
+        /** Formats a byte count into a human-readable size label (e.g. "4.2 MB", "13.5 GB"). */
+        fun formatFileSize(bytes: Long): String {
+            if (bytes <= 0L) return "0 B"
+            val kb = 1024.0
+            val mb = kb * 1024.0
+            val gb = mb * 1024.0
+            return when {
+                bytes >= gb -> String.format(java.util.Locale.US, "%.2f GB", bytes / gb)
+                bytes >= mb -> String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
+                bytes >= kb -> String.format(java.util.Locale.US, "%.0f KB", bytes / kb)
+                else -> "$bytes B"
+            }
         }
     }
 }
