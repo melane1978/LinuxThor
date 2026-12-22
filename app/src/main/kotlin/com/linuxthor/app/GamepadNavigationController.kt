@@ -73,6 +73,7 @@ class GamepadNavigationController {
 
         // While a modal dialog is open, let Compose handle navigation inside the dialog
         if (state.gameMenuTarget != null ||
+            state.deleteGameTarget != null ||
             state.corruptedRomTarget != null ||
             state.corruptedRescanTargets.isNotEmpty() ||
             state.missingBiosPrompt != null ||
@@ -175,7 +176,7 @@ class GamepadNavigationController {
     ): Boolean {
         val state = viewModel.uiState.value
         if (isSecondaryDisplay && !state.topScreenResumed) return false
-        if (state.gameMenuTarget != null) return false
+        if (state.gameMenuTarget != null || state.deleteGameTarget != null) return false
 
         if ((event.source and InputDevice.SOURCE_JOYSTICK) == InputDevice.SOURCE_JOYSTICK &&
             event.action == MotionEvent.ACTION_MOVE
@@ -269,6 +270,7 @@ class GamepadNavigationController {
             state.missingBiosPrompt != null -> viewModel.dismissMissingBiosPrompt()
             state.launchTroubleshootPrompt != null -> viewModel.dismissLaunchTroubleshootPrompt()
             state.corruptedRomTarget != null -> viewModel.dismissCorruptedRomPrompt()
+            state.deleteGameTarget != null -> viewModel.dismissDeleteGamePrompt()
             state.gameMenuTarget != null -> viewModel.openGameMenu(null)
             state.activePod == BottomPod.SEARCH && state.searchQuery.isNotEmpty() -> {
                 viewModel.updateSearchQuery("")

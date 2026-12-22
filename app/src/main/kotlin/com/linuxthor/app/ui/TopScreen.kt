@@ -38,6 +38,7 @@ import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.BatteryChargingFull
 import androidx.compose.material.icons.rounded.BatteryStd
 import androidx.compose.material.icons.rounded.CheckCircle
+import androidx.compose.material.icons.rounded.DeleteForever
 import androidx.compose.material.icons.rounded.FolderOpen
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.History
@@ -49,6 +50,7 @@ import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Storage
 import androidx.compose.material.icons.rounded.Terminal
 import androidx.compose.material.icons.rounded.VisibilityOff
+import androidx.compose.material.icons.rounded.Warning
 import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -293,6 +295,15 @@ fun TopScreen(
                 state = state,
                 viewModel = viewModel,
                 onDismiss = { viewModel.openGameMenu(null) }
+            )
+        }
+
+        // Permanent game ROM deletion warning dialog (triggered from Game Options)
+        state.deleteGameTarget?.let { target ->
+            DeleteGameConfirmDialog(
+                game = target,
+                onCancel = { viewModel.dismissDeleteGamePrompt() },
+                onConfirmDelete = { viewModel.confirmDeleteGame(target) }
             )
         }
 
@@ -574,6 +585,105 @@ private fun MissingBiosDialog(
                 )
             ) {
                 Text("Launch Anyway", fontWeight = FontWeight.Bold)
+            }
+        }
+    )
+}
+
+@Composable
+private fun DeleteGameConfirmDialog(
+    game: GameItem,
+    onCancel: () -> Unit,
+    onConfirmDelete: () -> Unit
+) {
+    val palette = LocalLinuxPalette.current
+    val sizeText = ThorViewModel.formatFileSize(game.fileSizeBytes)
+    AlertDialog(
+        onDismissRequest = onCancel,
+        containerColor = palette.surface,
+        titleContentColor = palette.danger,
+        textContentColor = palette.textPrimary,
+        title = {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Warning,
+                    contentDescription = null,
+                    tint = palette.danger,
+                    modifier = Modifier.size(22.dp)
+                )
+                Text(
+                    text = "Delete Game from Thor?",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold
+                )
+            }
+        },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "You are about to permanently delete \"${game.cleanTitle}\" from your device storage.",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = palette.textPrimary
+                )
+                Surface(
+                    color = palette.surfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.4f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(10.dp),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "${game.fileName}  ($sizeText)",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.textPrimary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                        Text(
+                            text = game.filePath,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+                Text(
+                    text = "This action cannot be undone. Use \"Hide Game\" instead if you only want to hide it from the launcher.",
+                    style = MaterialTheme.typography.bodySmall,
+                    color = palette.warning
+                )
+            }
+        },
+        dismissButton = {
+            OutlinedButton(
+                onClick = onCancel,
+                border = BorderStroke(1.dp, palette.border)
+            ) {
+                Text("Cancel", color = palette.textPrimary)
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = onConfirmDelete,
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = palette.danger,
+                    contentColor = Color.White
+                )
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.DeleteForever,
+                    contentDescription = null,
+                    modifier = Modifier.size(16.dp)
+                )
+                Spacer(modifier = Modifier.width(4.dp))
+                Text("Delete Permanently", fontWeight = FontWeight.Bold)
             }
         }
     )
@@ -1597,7 +1707,12 @@ private fun GameOptionsDialog(
             border = BorderStroke(1.dp, palette.accent),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Column(
+                modifier = Modifier
+                    .padding(18.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
                 Text(
                     text = game.cleanTitle,
                     style = MaterialTheme.typography.headlineSmall,
@@ -1701,19 +1816,32 @@ private fun GameOptionsDialog(
 
                 Row(
                     modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     OutlinedButton(
                         onClick = { viewModel.hideGame(game) },
-                        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.5f))
+                        border = BorderStroke(1.dp, palette.warning.copy(alpha = 0.6f)),
+                        modifier = Modifier.weight(1f)
                     ) {
-                        Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                        Icon(Icons.Rounded.VisibilityOff, contentDescription = null, tint = palette.warning, modifier = Modifier.size(16.dp))
                         Spacer(modifier = Modifier.width(4.dp))
-                        Text("Hide Game", color = palette.danger, fontSize = 12.sp)
+                        Text("Hide Game", color = palette.warning, fontSize = 12.sp)
                     }
-                    OutlinedButton(onClick = onDismiss) {
-                        Text("Close", color = palette.textPrimary, fontSize = 12.sp)
+                    OutlinedButton(
+                        onClick = { viewModel.requestDeleteGame(game) },
+                        border = BorderStroke(1.dp, palette.danger.copy(alpha = 0.7f)),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(Icons.Rounded.DeleteForever, contentDescription = null, tint = palette.danger, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Delete File", color = palette.danger, fontSize = 12.sp)
                     }
+                }
+                OutlinedButton(
+                    onClick = onDismiss,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text("Close", color = palette.textPrimary, fontSize = 12.sp)
                 }
             }
         }

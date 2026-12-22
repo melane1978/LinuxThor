@@ -20,7 +20,13 @@ object RomScanner {
     // Top-level utility folders under ROMs/ that should not be auto-registered as game platforms
     private val ignoredRootFolderNames = ignoredSubdirectoryNames + setOf(
         "themes", "theme", "android", "lost+found", "firmware", "keys",
-        "backup", "backups", "temp", "tmp", "trash", "recycle", "docs"
+        "backup", "backups", "temp", "tmp", "trash", "recycle", "docs",
+        // Common standalone emulator data folders (Azahar/Citra, Eden/Yuzu, Dolphin, etc.)
+        "gpu_drivers", "drivers", "driver", "turnip",
+        "nand", "sdmc", "sysdata", "amiibo", "dump", "load",
+        "mods", "mod", "patches", "patch", "updates", "dlc",
+        "play_time", "screen_layouts", "shader_cache", "pipeline_cache",
+        "custom_textures", "icons", "user", "data"
     )
 
     // Non-game file extensions excluded when scanning auto-discovered custom folders
