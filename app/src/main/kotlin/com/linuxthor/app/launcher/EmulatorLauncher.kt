@@ -14,6 +14,7 @@ import androidx.core.content.FileProvider
 import com.linuxthor.app.data.EmulatorLaunchMode
 import com.linuxthor.app.data.EmulatorOption
 import com.linuxthor.app.data.GameItem
+import com.linuxthor.app.data.LibretroCoreRepository
 import com.linuxthor.app.player.BuiltInRetroActivity
 import java.io.File
 import java.util.zip.ZipFile
@@ -50,8 +51,12 @@ object EmulatorLauncher {
     fun findInstalledPackage(context: Context, option: EmulatorOption): String? {
         if (option.launchMode == EmulatorLaunchMode.BUILT_IN_LIBRETRO) {
             val coreName = option.retroArchCore ?: return null
-            val coreFile = File(context.applicationInfo.nativeLibraryDir, coreName)
-            return if (coreFile.exists()) context.packageName else null
+            if (!LibretroCoreRepository.hasAnyCore(context, coreName)) return null
+            return if (LibretroCoreRepository.shouldUseCorePackForCore(context, coreName)) {
+                LibretroCoreRepository.CORES_PACK_PACKAGE
+            } else {
+                context.packageName
+            }
         }
         val pm = context.packageManager
         for (pkg in option.packageNames) {
@@ -93,14 +98,12 @@ object EmulatorLauncher {
         val preferredUri = contentUri ?: safUri
 
         val candidateIntents = when (option.launchMode) {
-            EmulatorLaunchMode.BUILT_IN_LIBRETRO -> listOf(
-                BuiltInRetroActivity.createIntent(
-                    context = context,
-                    romPath = canonicalFile.absolutePath,
-                    coreFileName = option.retroArchCore.orEmpty(),
-                    gameId = game.id,
-                    gameTitle = game.cleanTitle
-                )
+            EmulatorLaunchMode.BUILT_IN_LIBRETRO -> buildThorEngineIntents(
+                context = context,
+                game = game,
+                canonicalFile = canonicalFile,
+                contentUri = contentUri,
+                coreFileName = option.retroArchCore.orEmpty()
             )
             EmulatorLaunchMode.RETROARCH -> {
                 // Ensure a previously hung RetroArch instance (e.g. from a missing core) is cleared first
@@ -172,6 +175,39 @@ object EmulatorLauncher {
         }
 
         return LaunchResult.Error("Could not start ${option.displayName}. Open it once manually to grant folder access.")
+    }
+
+    private fun buildThorEngineIntents(
+        context: Context,
+        game: GameItem,
+        canonicalFile: File,
+        contentUri: Uri?,
+        coreFileName: String
+    ): List<Intent> {
+        val builtInIntent = BuiltInRetroActivity.createIntent(
+            context = context,
+            romPath = canonicalFile.absolutePath,
+            coreFileName = coreFileName,
+            gameId = game.id,
+            gameTitle = game.cleanTitle
+        )
+        if (!LibretroCoreRepository.shouldUseCorePackForCore(context, coreFileName)) {
+            return listOf(builtInIntent)
+        }
+        val corePackIntent = Intent(LibretroCoreRepository.CORES_PLAYER_ACTION).apply {
+            setPackage(LibretroCoreRepository.CORES_PACK_PACKAGE)
+            if (contentUri != null) {
+                setDataAndType(contentUri, "application/octet-stream")
+                addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            putExtra("rom_path", canonicalFile.absolutePath)
+            putExtra("rom_name", canonicalFile.name)
+            putExtra("core_name", coreFileName)
+            putExtra("game_id", game.id)
+            putExtra("game_title", game.cleanTitle)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        return listOf(corePackIntent, builtInIntent)
     }
 
     private fun buildRetroArchIntent(

@@ -107,6 +107,17 @@ data class EmulatorAdvisorState(
     val downloadProgress: Float = 0f
 )
 
+data class CorePackUpdateState(
+    val installedVersion: String? = null,
+    val isChecking: Boolean = false,
+    val isDownloading: Boolean = false,
+    val downloadProgress: Float = 0f,
+    val latestRelease: ReleaseInfo? = null,
+    val updateAvailable: Boolean = false,
+    val downloadedApkPath: String? = null,
+    val statusText: String? = null
+)
+
 data class ActiveGameSession(
     val game: GameItem,
     val emulatorName: String,
@@ -167,6 +178,7 @@ data class ThorUiState(
     val emulatorAdvisor: EmulatorAdvisorState = EmulatorAdvisorState(),
     val bundledCoreStatuses: List<CoreUpdateStatus> = emptyList(),
     val showCoreStatuses: Boolean = false,
+    val corePackUpdate: CorePackUpdateState = CorePackUpdateState(),
     val hasStoragePermission: Boolean = true,
     val secondaryDisplayConnected: Boolean = false,
     val topScreenResumed: Boolean = true,
@@ -210,6 +222,11 @@ data class ThorUiState(
             AppUpdateState(currentVersion = appUpdate.currentVersion)
         } else {
             appUpdate
+        },
+        corePackUpdate = if (!corePackUpdate.isChecking && !corePackUpdate.isDownloading) {
+            CorePackUpdateState(installedVersion = corePackUpdate.installedVersion)
+        } else {
+            corePackUpdate
         },
         artworkSync = if (!artworkSync.isSyncing) ArtworkSyncState() else artworkSync
     )
@@ -392,6 +409,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     private fun loadCachedEmulatorAdvisor() {
         viewModelScope.launch(Dispatchers.IO) {
             val localCores = LibretroCoreRepository.loadLocalStatuses(appContext)
+            val packVersion = LibretroCoreRepository.getInstalledCorePackVersion(appContext)
             val cached = EmulatorAdvisorRepository.loadCache(appContext.cacheDir)
             if (cached.picksByPlatform.isNotEmpty() || cached.releasesByRepo.isNotEmpty()) {
                 val summary = buildString {
@@ -404,11 +422,17 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 _uiState.update {
                     it.copy(
                         emulatorAdvisor = it.emulatorAdvisor.copy(cache = cached, statusText = summary),
-                        bundledCoreStatuses = localCores
+                        bundledCoreStatuses = localCores,
+                        corePackUpdate = it.corePackUpdate.copy(installedVersion = packVersion)
                     )
                 }
-            } else if (localCores.isNotEmpty()) {
-                _uiState.update { it.copy(bundledCoreStatuses = localCores) }
+            } else if (localCores.isNotEmpty() || packVersion != null) {
+                _uiState.update {
+                    it.copy(
+                        bundledCoreStatuses = localCores,
+                        corePackUpdate = it.corePackUpdate.copy(installedVersion = packVersion)
+                    )
+                }
             }
         }
     }
@@ -503,8 +527,9 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         } else if (granted) {
             checkLibraryChangesInBackground()
         }
-        // Always sync installed apps & refresh telemetry immediately on return
+        // Always sync installed apps, Core Pack status & refresh telemetry immediately on return
         loadInstalledApps()
+        refreshLocalCorePackStatus()
         viewModelScope.launch(Dispatchers.Default) {
             val info = SystemInfoProvider.read(appContext)
             _uiState.update { it.copy(telemetry = info) }
@@ -1196,6 +1221,188 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
         AppUpdater.openReleasesInBrowser(appContext, url)
     }
 
+    /** Refreshes local Core Pack installation status and core dates (e.g. after returning from APK install). */
+    private fun refreshLocalCorePackStatus() {
+        viewModelScope.launch(Dispatchers.IO) {
+            val packVersion = LibretroCoreRepository.getInstalledCorePackVersion(appContext)
+            val localCores = LibretroCoreRepository.loadLocalStatuses(appContext)
+            _uiState.update { state ->
+                val latest = state.corePackUpdate.latestRelease
+                val stillNeedsUpdate = latest != null && (
+                    packVersion == null || AppUpdater.isNewerVersion(latest.versionName, packVersion)
+                )
+                state.copy(
+                    bundledCoreStatuses = localCores,
+                    corePackUpdate = state.corePackUpdate.copy(
+                        installedVersion = packVersion,
+                        updateAvailable = stillNeedsUpdate
+                    )
+                )
+            }
+        }
+    }
+
+    /** Queries GitHub Releases of melane1978/LinuxThor-Cores for the latest signed Core Pack APK. */
+    fun checkForCorePackUpdate(silent: Boolean = false) {
+        val current = _uiState.value.corePackUpdate
+        if (current.isChecking || current.isDownloading) return
+        if (!silent) triggerConfirmFeedback()
+
+        val installedVersion = LibretroCoreRepository.getInstalledCorePackVersion(appContext)
+        _uiState.update {
+            it.copy(
+                showCoreStatuses = true,
+                corePackUpdate = it.corePackUpdate.copy(
+                    installedVersion = installedVersion,
+                    isChecking = true,
+                    statusText = "Checking LinuxThor-Cores on GitHub..."
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val result = AppUpdater.fetchLatestRelease(LibretroCoreRepository.CORES_GITHUB_REPO)
+            result.fold(
+                onSuccess = { release ->
+                    val needsInstallOrUpdate = installedVersion == null ||
+                        AppUpdater.isNewerVersion(release.versionName, installedVersion)
+                    val sizeMb = if (release.apkSizeBytes > 0L) {
+                        String.format(Locale.US, " (%.1f MB)", release.apkSizeBytes / (1024f * 1024f))
+                    } else {
+                        ""
+                    }
+                    val status = when {
+                        installedVersion == null && release.apkUrl != null ->
+                            "Core Pack ${release.tagName}$sizeMb ready to install"
+                        needsInstallOrUpdate && release.apkUrl != null ->
+                            "Core Pack update: ${release.tagName}$sizeMb"
+                        needsInstallOrUpdate ->
+                            "Release ${release.tagName} found on GitHub"
+                        else ->
+                            "Core Pack up to date (v$installedVersion)"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            corePackUpdate = it.corePackUpdate.copy(
+                                installedVersion = installedVersion,
+                                isChecking = false,
+                                latestRelease = release,
+                                updateAvailable = needsInstallOrUpdate,
+                                downloadedApkPath = null,
+                                statusText = status
+                            )
+                        )
+                    }
+                    if (!silent) postStatus(status)
+                },
+                onFailure = { err ->
+                    val msg = if (err.message?.contains("HTTP 404") == true) {
+                        "No LinuxThor-Cores release published yet"
+                    } else {
+                        "Core Pack check failed: ${err.message ?: "no connection"}"
+                    }
+                    _uiState.update {
+                        it.copy(
+                            corePackUpdate = it.corePackUpdate.copy(
+                                installedVersion = installedVersion,
+                                isChecking = false,
+                                statusText = msg
+                            )
+                        )
+                    }
+                    if (!silent) postStatus(msg)
+                }
+            )
+        }
+    }
+
+    /** Downloads the latest signed LinuxThor-Cores APK and opens Android's installer on Thor. */
+    fun downloadAndInstallCorePackUpdate() {
+        val upd = _uiState.value.corePackUpdate
+        if (upd.isDownloading) return
+        val release = upd.latestRelease ?: run {
+            checkForCorePackUpdate()
+            return
+        }
+        val apkUrl = release.apkUrl
+        if (apkUrl.isNullOrBlank()) {
+            AppUpdater.openReleasesInBrowser(appContext, release.htmlUrl)
+            return
+        }
+
+        triggerConfirmFeedback()
+        val cachedApk = upd.downloadedApkPath?.let { File(it) }?.takeIf { it.exists() && it.length() > 0L }
+        if (cachedApk != null) {
+            launchCorePackInstaller(cachedApk)
+            return
+        }
+
+        _uiState.update {
+            it.copy(
+                corePackUpdate = it.corePackUpdate.copy(
+                    isDownloading = true,
+                    downloadProgress = 0f,
+                    statusText = "Downloading Core Pack ${release.tagName}..."
+                )
+            )
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val fileName = release.apkFileName ?: "LinuxThor-Cores-${release.tagName}.apk"
+            val result = AppUpdater.downloadApk(appContext, apkUrl, fileName) { fraction ->
+                _uiState.update {
+                    it.copy(
+                        corePackUpdate = it.corePackUpdate.copy(
+                            downloadProgress = fraction,
+                            statusText = "Downloading Core Pack ${release.tagName}... ${(fraction * 100).toInt()}%"
+                        )
+                    )
+                }
+            }
+            result.fold(
+                onSuccess = { apkFile ->
+                    _uiState.update {
+                        it.copy(
+                            corePackUpdate = it.corePackUpdate.copy(
+                                isDownloading = false,
+                                downloadProgress = 1f,
+                                downloadedApkPath = apkFile.absolutePath,
+                                statusText = "Downloaded Core Pack ${release.tagName}. Ready to install."
+                            )
+                        )
+                    }
+                    launchCorePackInstaller(apkFile)
+                },
+                onFailure = { err ->
+                    val msg = "Core Pack download failed: ${err.message ?: "error"}"
+                    _uiState.update {
+                        it.copy(
+                            corePackUpdate = it.corePackUpdate.copy(
+                                isDownloading = false,
+                                statusText = msg
+                            )
+                        )
+                    }
+                    postStatus(msg)
+                }
+            )
+        }
+    }
+
+    private fun launchCorePackInstaller(apkFile: File) {
+        when (AppUpdater.installApk(appContext, apkFile)) {
+            InstallLaunchOutcome.LAUNCHED_INSTALLER -> postStatus("Opening Android installer for Core Pack...")
+            InstallLaunchOutcome.NEEDS_UNKNOWN_SOURCES_PERMISSION -> {
+                val msg = "Allow 'Install unknown apps' for LinuxThor, then tap Install Core Pack again"
+                _uiState.update { it.copy(corePackUpdate = it.corePackUpdate.copy(statusText = msg)) }
+                postStatus(msg)
+            }
+            InstallLaunchOutcome.FAILED -> {
+                val msg = "Could not start installer. Try opening LinuxThor-Cores on GitHub."
+                _uiState.update { it.copy(corePackUpdate = it.corePackUpdate.copy(statusText = msg)) }
+                postStatus(msg)
+            }
+        }
+    }
+
     fun selectPod(pod: BottomPod) {
         triggerNavFeedback()
         _uiState.update {
@@ -1830,6 +2037,17 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
             val coreStatuses = LibretroCoreRepository.checkOnlineUpdates(appContext)
             val coreUpdates = coreStatuses.count { it.updateAvailable }
             val coresChecked = coreStatuses.count { it.remoteDate != null }
+            val installedCorePack = LibretroCoreRepository.getInstalledCorePackVersion(appContext)
+            val corePackRelease = AppUpdater.fetchLatestRelease(LibretroCoreRepository.CORES_GITHUB_REPO).getOrNull()
+            val corePackHasUpdate = corePackRelease != null && (
+                installedCorePack == null || AppUpdater.isNewerVersion(corePackRelease.versionName, installedCorePack)
+            )
+            val corePackStatus = when {
+                corePackRelease == null -> _uiState.value.corePackUpdate.statusText
+                installedCorePack == null -> "Core Pack ${corePackRelease.tagName} ready to install"
+                corePackHasUpdate -> "Core Pack update available: ${corePackRelease.tagName}"
+                else -> "Core Pack up to date (v$installedCorePack)"
+            }
 
             val baseSummary = when {
                 result.communitySynced && result.githubSyncedCount > 0 ->
@@ -1857,7 +2075,13 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                         cache = result.cache
                     ),
                     bundledCoreStatuses = coreStatuses,
-                    showCoreStatuses = true
+                    showCoreStatuses = true,
+                    corePackUpdate = it.corePackUpdate.copy(
+                        installedVersion = installedCorePack,
+                        latestRelease = corePackRelease ?: it.corePackUpdate.latestRelease,
+                        updateAvailable = corePackHasUpdate,
+                        statusText = corePackStatus
+                    )
                 )
             }
             postStatus(summary)
