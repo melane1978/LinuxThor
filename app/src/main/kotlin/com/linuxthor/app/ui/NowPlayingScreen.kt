@@ -1,6 +1,7 @@
 package com.linuxthor.app.ui
 
 import android.graphics.BitmapFactory
+import android.view.Display
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
@@ -20,8 +21,10 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.Close
@@ -29,7 +32,9 @@ import androidx.compose.material.icons.rounded.DarkMode
 import androidx.compose.material.icons.rounded.Gamepad
 import androidx.compose.material.icons.rounded.Home
 import androidx.compose.material.icons.rounded.Memory
+import androidx.compose.material.icons.rounded.MenuBook
 import androidx.compose.material.icons.rounded.Save
+import androidx.compose.material.icons.rounded.SportsEsports
 import androidx.compose.material.icons.rounded.Timer
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material.icons.rounded.Upload
@@ -44,6 +49,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -52,6 +58,7 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
@@ -159,6 +166,7 @@ fun NowPlayingScreen(
                     session != null -> ActiveGameCard(
                         session = session,
                         state = state,
+                        viewModel = viewModel,
                         elapsedSeconds = elapsedSeconds,
                         onToggleGameMenu = onToggleGameMenu,
                         onQuickSave = onQuickSave,
@@ -383,6 +391,7 @@ private fun NowPlayingStatusBar(state: ThorUiState) {
 private fun ActiveGameCard(
     session: ActiveGameSession,
     state: ThorUiState,
+    viewModel: ThorViewModel,
     elapsedSeconds: Long,
     onToggleGameMenu: () -> Unit,
     onQuickSave: () -> Unit,
@@ -391,6 +400,11 @@ private fun ActiveGameCard(
     val palette = LocalLinuxPalette.current
     val platformAccent = Color(session.platformAccentHex)
     val artwork = state.artworkMap[session.game.id]
+    val bottomDisplayId = LocalView.current.display?.displayId ?: Display.DEFAULT_DISPLAY
+    var showHotkeys by remember(session.game.id) { mutableStateOf(false) }
+    val hotkeyHints = remember(session.emulatorName) { nowPlayingHotkeysFor(session.emulatorName) }
+    val priorPlaySec = state.settings.playTimeSecondsByGameId[session.game.id] ?: 0L
+    val totalPlayLabel = ThorViewModel.formatPlayTime(priorPlaySec + elapsedSeconds)
     val t = state.telemetry
     val ramText = if (t.totalRamGb > 0f) {
         String.format(Locale.US, "%.1f/%.0f GB", t.usedRamGb, t.totalRamGb)
@@ -411,17 +425,52 @@ private fun ActiveGameCard(
             horizontalArrangement = Arrangement.spacedBy(12.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            // Left: Game box art
+            // Left: Game box art OR emulator hotkey cheat sheet toggle
             Box(
                 modifier = Modifier
                     .fillMaxHeight()
                     .weight(0.42f)
                     .clip(RoundedCornerShape(10.dp))
                     .background(Color(0xFF0A0E14))
-                    .border(1.5.dp, platformAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp)),
+                    .border(1.5.dp, platformAccent.copy(alpha = 0.65f), RoundedCornerShape(10.dp))
+                    .clickable { showHotkeys = !showHotkeys },
                 contentAlignment = Alignment.Center
             ) {
-                if (artwork != null) {
+                if (showHotkeys) {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(8.dp),
+                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        Text(
+                            text = "HOTKEYS",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = platformAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                        hotkeyHints.forEach { (combo, action) ->
+                            Column {
+                                Text(
+                                    text = combo,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.accent,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = 10.sp
+                                )
+                                Text(
+                                    text = action,
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = palette.textSecondary,
+                                    fontSize = 10.sp,
+                                    maxLines = 2,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+                        }
+                    }
+                } else if (artwork != null) {
                     Image(
                         bitmap = artwork.asImageBitmap(),
                         contentDescription = session.game.cleanTitle,
@@ -559,7 +608,62 @@ private fun ActiveGameCard(
                     }
                 }
 
-                // Session timer & RAM telemetry chips
+                // Companion utility buttons: Emulator Hotkeys cheat sheet & Bottom-screen Game Guide
+                Row(
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    OutlinedButton(
+                        onClick = { showHotkeys = !showHotkeys },
+                        border = BorderStroke(
+                            1.dp,
+                            if (showHotkeys) platformAccent else palette.border
+                        ),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = if (showHotkeys) platformAccent.copy(alpha = 0.18f) else Color(0xFF0A0E14),
+                            contentColor = palette.textPrimary
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.SportsEsports,
+                            contentDescription = null,
+                            tint = if (showHotkeys) platformAccent else palette.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = if (showHotkeys) "Boxart" else "Hotkeys",
+                            fontSize = 11.sp,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1
+                        )
+                    }
+                    OutlinedButton(
+                        onClick = { viewModel.openGameGuideOnBottomScreen(session.game, bottomDisplayId) },
+                        border = BorderStroke(1.dp, palette.border),
+                        colors = ButtonDefaults.outlinedButtonColors(
+                            containerColor = Color(0xFF0A0E14),
+                            contentColor = palette.textPrimary
+                        ),
+                        shape = RoundedCornerShape(10.dp),
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 5.dp),
+                        modifier = Modifier.weight(1f)
+                    ) {
+                        Icon(
+                            Icons.Rounded.MenuBook,
+                            contentDescription = null,
+                            tint = palette.accent,
+                            modifier = Modifier.size(14.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("Guide", fontSize = 11.sp, fontWeight = FontWeight.SemiBold, maxLines = 1)
+                    }
+                }
+
+                // Session timer, total play time & RAM telemetry chips
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Surface(
                         color = Color(0xFF0A0E14),
@@ -585,16 +689,22 @@ private fun ActiveGameCard(
                                     modifier = Modifier.size(15.dp)
                                 )
                                 Text(
-                                    text = "SESSION",
+                                    text = if (priorPlaySec > 0L) "TIME" else "SESSION",
                                     style = MaterialTheme.typography.labelSmall,
                                     color = palette.textSecondary
                                 )
                             }
                             Text(
-                                text = formatElapsed(elapsedSeconds),
+                                text = if (priorPlaySec > 0L && totalPlayLabel.isNotEmpty()) {
+                                    "${formatElapsed(elapsedSeconds)} • $totalPlayLabel"
+                                } else {
+                                    formatElapsed(elapsedSeconds)
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.accent,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
                     }
@@ -761,5 +871,57 @@ private fun formatElapsed(totalSeconds: Long): String {
         String.format(Locale.US, "%02d:%02d:%02d", hours, minutes, seconds)
     } else {
         String.format(Locale.US, "%02d:%02d", minutes, seconds)
+    }
+}
+
+/** Returns concise controller/hotkey reminders tailored to the active emulator. */
+internal fun nowPlayingHotkeysFor(emulatorName: String): List<Pair<String, String>> {
+    val lower = emulatorName.lowercase()
+    return when {
+        "thor engine" in lower -> listOf(
+            "Bottom Screen" to "Game Menu, Save & Load",
+            "Back / L3+R3" to "Open in-game pause menu",
+            "Fast Forward" to "Toggle inside Game Menu"
+        )
+        "retroarch" in lower -> listOf(
+            "L3 + R3" to "Open RetroArch Quick Menu",
+            "Select + R1" to "Quick Save State",
+            "Select + L1" to "Quick Load State"
+        )
+        "azahar" in lower || "citra" in lower -> listOf(
+            "Back" to "Open emulator pause menu",
+            "Dual Screen" to "Top 3D + Bottom Touch",
+            "Settings" to "Toggle on-screen overlay"
+        )
+        "melonds" in lower || "drastic" in lower -> listOf(
+            "Back" to "Open DS menu & save states",
+            "Bottom Screen" to "Direct Nintendo DS touch",
+            "Quick Save" to "Available in pause menu"
+        )
+        "dolphin" in lower -> listOf(
+            "Back" to "Pause menu & Save/Load State",
+            "Settings" to "Per-game graphics / aspect",
+            "L/R Triggers" to "Analog GameCube triggers"
+        )
+        "nethersx2" in lower || "aethersx2" in lower -> listOf(
+            "Back" to "Pause menu & Save States",
+            "Select + Start" to "Return to menu (if mapped)",
+            "Graphics" to "Vulkan recommended on Thor"
+        )
+        "ppsspp" in lower -> listOf(
+            "Back" to "Open PPSSPP pause & saves",
+            "Quick Save" to "Save/Load State in menu",
+            "Fast Forward" to "Optional hotkey in Controls"
+        )
+        "eden" in lower || "sudachi" in lower || "citron" in lower || "peanuts" in lower || "yuzu" in lower -> listOf(
+            "Back / Edge Swipe" to "Open Switch emulator menu",
+            "Controllers" to "Pro / Handheld gamepad",
+            "GPU Driver" to "Turnip driver in Settings"
+        )
+        else -> listOf(
+            "Back" to "Open emulator pause menu",
+            "Apps (Bottom)" to "Open tools without exiting",
+            "Close Game" to "Return to LinuxThor Home"
+        )
     }
 }

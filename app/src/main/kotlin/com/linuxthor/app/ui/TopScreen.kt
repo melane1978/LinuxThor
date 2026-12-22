@@ -45,6 +45,7 @@ import androidx.compose.material.icons.rounded.History
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Settings
+import androidx.compose.material.icons.rounded.Sort
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.StarBorder
 import androidx.compose.material.icons.rounded.Storage
@@ -84,6 +85,7 @@ import com.linuxthor.app.R
 import com.linuxthor.app.data.BottomPod
 import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
+import com.linuxthor.app.data.GameSortMode
 import com.linuxthor.app.data.PlatformRegistry
 import com.linuxthor.app.launcher.EmulatorLauncher
 import com.linuxthor.app.state.ControlScreen
@@ -237,15 +239,15 @@ fun TopScreen(
                     }
                     state.settings.layoutMode == GameLayoutMode.CAROUSEL -> {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (state.currentGames.size >= 15) {
-                                AlphaJumpBar(
-                                    games = state.currentGames,
-                                    selectedIndex = state.selectedGameIndex,
-                                    accentColor = animatedGlow,
-                                    onJumpToLetter = { viewModel.jumpToLetter(it) }
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
+                            GameSortAndJumpRow(
+                                games = state.currentGames,
+                                selectedIndex = state.selectedGameIndex,
+                                sortMode = state.settings.gameSortMode,
+                                showSortButton = state.activePod == BottomPod.CONSOLES || state.activePod == BottomPod.FAVORITES,
+                                accentColor = animatedGlow,
+                                onJumpToLetter = { viewModel.jumpToLetter(it) },
+                                onCycleSort = { viewModel.cycleGameSortMode() }
+                            )
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 GameCarouselView(
                                     games = state.currentGames,
@@ -259,15 +261,15 @@ fun TopScreen(
                     }
                     else -> {
                         Column(modifier = Modifier.fillMaxSize()) {
-                            if (state.currentGames.size >= 15) {
-                                AlphaJumpBar(
-                                    games = state.currentGames,
-                                    selectedIndex = state.selectedGameIndex,
-                                    accentColor = animatedGlow,
-                                    onJumpToLetter = { viewModel.jumpToLetter(it) }
-                                )
-                                Spacer(modifier = Modifier.height(6.dp))
-                            }
+                            GameSortAndJumpRow(
+                                games = state.currentGames,
+                                selectedIndex = state.selectedGameIndex,
+                                sortMode = state.settings.gameSortMode,
+                                showSortButton = state.activePod == BottomPod.CONSOLES || state.activePod == BottomPod.FAVORITES,
+                                accentColor = animatedGlow,
+                                onJumpToLetter = { viewModel.jumpToLetter(it) },
+                                onCycleSort = { viewModel.cycleGameSortMode() }
+                            )
                             Box(modifier = Modifier.weight(1f).fillMaxWidth()) {
                                 GameGridView(
                                     games = state.currentGames,
@@ -1063,6 +1065,69 @@ private fun SingleScreenPodStrip(state: ThorUiState, viewModel: ThorViewModel) {
 }
 
 @Composable
+private fun GameSortAndJumpRow(
+    games: List<GameItem>,
+    selectedIndex: Int,
+    sortMode: GameSortMode,
+    showSortButton: Boolean,
+    accentColor: Color,
+    onJumpToLetter: (Char) -> Unit,
+    onCycleSort: () -> Unit
+) {
+    val showAlpha = games.size >= 15 && sortMode == GameSortMode.TITLE_ASC
+    if (!showAlpha && !showSortButton) return
+    val palette = LocalLinuxPalette.current
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(bottom = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        if (showAlpha) {
+            Box(modifier = Modifier.weight(1f)) {
+                AlphaJumpBar(
+                    games = games,
+                    selectedIndex = selectedIndex,
+                    accentColor = accentColor,
+                    onJumpToLetter = onJumpToLetter
+                )
+            }
+        } else {
+            Spacer(modifier = Modifier.weight(1f))
+        }
+
+        if (showSortButton) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                modifier = Modifier
+                    .clip(RoundedCornerShape(6.dp))
+                    .background(palette.surface.copy(alpha = 0.85f))
+                    .border(1.dp, accentColor.copy(alpha = 0.6f), RoundedCornerShape(6.dp))
+                    .clickable(onClick = onCycleSort)
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.Sort,
+                    contentDescription = "Sort games",
+                    tint = accentColor,
+                    modifier = Modifier.size(13.dp)
+                )
+                Text(
+                    text = "Sort: ${sortMode.label}",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = palette.textPrimary,
+                    fontWeight = FontWeight.SemiBold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
 private fun AlphaJumpBar(
     games: List<GameItem>,
     selectedIndex: Int,
@@ -1196,13 +1261,20 @@ private fun GameCarouselView(
                         }
                     }
                     Spacer(modifier = Modifier.height(2.dp))
-                    val sizeMb = selectedGame.fileSizeBytes / (1024.0 * 1024.0)
+                    val sizeLabel = ThorViewModel.formatFileSize(selectedGame.fileSizeBytes)
+                    val playTimeLabel = ThorViewModel.formatPlayTime(
+                        state.settings.playTimeSecondsByGameId[selectedGame.id] ?: 0L
+                    )
                     val meta = buildString {
                         append(spec?.fullName ?: selectedGame.platformId)
                         append("  •  ")
                         append(emulator?.displayName ?: "No emulator")
                         append("  •  ")
-                        append(if (sizeMb >= 1024) String.format(Locale.US, "%.2f GB", sizeMb / 1024.0) else String.format(Locale.US, "%.0f MB", sizeMb))
+                        append(sizeLabel)
+                        if (playTimeLabel.isNotEmpty()) {
+                            append("  •  Played ")
+                            append(playTimeLabel)
+                        }
                         append("  •  ${safeIndex + 1}/${games.size}")
                     }
                     Text(

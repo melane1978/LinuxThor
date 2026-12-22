@@ -84,6 +84,29 @@ object AppLauncher {
         }
     }
 
+    /** Opens an HTTPS URL in the browser on [targetDisplayId] (e.g. bottom screen during gameplay). */
+    fun openUrlOnDisplay(
+        context: Context,
+        url: String,
+        targetDisplayId: Int = Display.DEFAULT_DISPLAY
+    ): Boolean {
+        if (!url.startsWith("https://")) return false
+        return try {
+            val intent = Intent(Intent.ACTION_VIEW, android.net.Uri.parse(url)).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            val options = ActivityOptions.makeBasic().setLaunchDisplayId(targetDisplayId)
+            try {
+                context.startActivity(intent, options.toBundle())
+            } catch (_: Exception) {
+                context.startActivity(intent)
+            }
+            true
+        } catch (_: Exception) {
+            false
+        }
+    }
+
     private fun isKnownGamingTool(pkg: String, label: String): Boolean {
         val lower = "$pkg $label".lowercase()
         val keywords = listOf(

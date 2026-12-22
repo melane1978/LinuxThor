@@ -33,6 +33,15 @@ enum class GameLayoutMode(val label: String) {
     GRID("Grid")
 }
 
+enum class GameSortMode(val label: String) {
+    TITLE_ASC("A-Z"),
+    RECENT("Recent"),
+    SIZE_DESC("Largest"),
+    PLAY_TIME_DESC("Most Played");
+
+    fun next(): GameSortMode = entries[(ordinal + 1) % entries.size]
+}
+
 /**
  * Bottom screen Cocoon-style pods.
  */
@@ -162,6 +171,7 @@ data class UserSettings(
     val themePreset: LinuxThemePreset = LinuxThemePreset.THOR_EDITION,
     val surfaceStyle: SurfaceStyle = SurfaceStyle.GLASS,
     val layoutMode: GameLayoutMode = GameLayoutMode.CAROUSEL,
+    val gameSortMode: GameSortMode = GameSortMode.TITLE_ASC,
     val singleScreenMode: Boolean = false,
     val nowPlayingBottomScreen: Boolean = true,
     val hideDuplicateRoms: Boolean = true,
@@ -181,5 +191,6 @@ data class UserSettings(
         "dev.imranr.obtainium"
     ),
     val platformEmulatorOverrides: Map<String, String> = emptyMap(),
-    val gameEmulatorOverrides: Map<String, String> = emptyMap()
+    val gameEmulatorOverrides: Map<String, String> = emptyMap(),
+    val playTimeSecondsByGameId: Map<String, Long> = emptyMap()
 )

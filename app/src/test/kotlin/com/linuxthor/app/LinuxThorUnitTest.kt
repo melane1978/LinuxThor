@@ -1017,4 +1017,138 @@ class LinuxThorUnitTest {
         assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2026.12.22.12", "2026.12.22"))
         assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2026.12.22", "2026.12.22"))
     }
+
+    @Test
+    fun gameSortingAndPlayTimeFormatting_workAcrossAllModes() {
+        val g1 = com.linuxthor.app.data.GameItem("snes::1", "snes", "/roms/snes/Zelda.sfc", "Zelda.sfc", "Zelda", 4_000_000L)
+        val g2 = com.linuxthor.app.data.GameItem("snes::2", "snes", "/roms/snes/Chrono.sfc", "Chrono.sfc", "Chrono Trigger", 8_000_000L)
+        val g3 = com.linuxthor.app.data.GameItem("snes::3", "snes", "/roms/snes/Mario.sfc", "Mario.sfc", "Super Mario World", 1_000_000L)
+        val list = listOf(g1, g2, g3)
+        val playTimes = mapOf(g1.id to 7200L, g3.id to 1200L)
+        val recents = listOf(g3.id, g1.id)
+
+        assertEquals(
+            listOf("Chrono Trigger", "Super Mario World", "Zelda"),
+            com.linuxthor.app.state.ThorViewModel.sortGames(list, com.linuxthor.app.data.GameSortMode.TITLE_ASC, playTimes, recents).map { it.cleanTitle }
+        )
+        assertEquals(
+            listOf("Chrono Trigger", "Zelda", "Super Mario World"),
+            com.linuxthor.app.state.ThorViewModel.sortGames(list, com.linuxthor.app.data.GameSortMode.SIZE_DESC, playTimes, recents).map { it.cleanTitle }
+        )
+        assertEquals(
+            listOf("Zelda", "Super Mario World", "Chrono Trigger"),
+            com.linuxthor.app.state.ThorViewModel.sortGames(list, com.linuxthor.app.data.GameSortMode.PLAY_TIME_DESC, playTimes, recents).map { it.cleanTitle }
+        )
+        assertEquals(
+            listOf("Super Mario World", "Zelda", "Chrono Trigger"),
+            com.linuxthor.app.state.ThorViewModel.sortGames(list, com.linuxthor.app.data.GameSortMode.RECENT, playTimes, recents).map { it.cleanTitle }
+        )
+
+        assertEquals("", com.linuxthor.app.state.ThorViewModel.formatPlayTime(0L))
+        assertEquals("<1m", com.linuxthor.app.state.ThorViewModel.formatPlayTime(35L))
+        assertEquals("45m", com.linuxthor.app.state.ThorViewModel.formatPlayTime(45 * 60L))
+        assertEquals("2h", com.linuxthor.app.state.ThorViewModel.formatPlayTime(7200L))
+        assertEquals("3h 20m", com.linuxthor.app.state.ThorViewModel.formatPlayTime(3 * 3600L + 20 * 60L))
+    }
+
+    @Test
+    fun settingsStore_exportsSettingsAndThorSavesToSdBackupZip() {
+        val tempRoot = createTempDirectory("linuxthor_sd_zip_test").toFile()
+        try {
+            val fakeStorage = File(tempRoot, "storage").apply { mkdirs() }
+            val fakeSd = File(fakeStorage, "FF5F-EA65").apply { mkdirs() }
+            val fakeRoms = File(tempRoot, "ROMs").apply { mkdirs() }
+            val fakeSaves = File(tempRoot, "thor_saves").apply { mkdirs() }
+            File(fakeSaves, "gba_zelda.srm").writeText("SRAM_DATA_123")
+            File(fakeSaves, "gba_zelda.state").writeText("STATE_DATA_456")
+
+            val (zipTarget, usedSd) = com.linuxthor.app.data.SettingsStore.resolveSdBackupZipFile(
+                romRoots = listOf(fakeRoms.absolutePath),
+                fallbackDir = tempRoot,
+                storageRoot = fakeStorage
+            )
+            assertTrue(usedSd)
+            assertTrue(zipTarget.absolutePath.startsWith(File(fakeSd, "LinuxThorBackup").absolutePath))
+
+            val settings = com.linuxthor.app.data.UserSettings(
+                playTimeSecondsByGameId = mapOf("gba::zelda" to 5400L)
+            )
+            val result = com.linuxthor.app.data.SettingsStore.exportSavesAndSettingsZip(
+                settings = settings,
+                thorSavesDir = fakeSaves,
+                targetZipFile = zipTarget,
+                usedSdCard = usedSd
+            ).getOrThrow()
+
+            assertEquals(2, result.saveFileCount)
+            assertTrue(result.archiveFile.exists())
+
+            val entries = java.util.zip.ZipFile(result.archiveFile).use { zf ->
+                zf.entries().toList().map { it.name }.toSet()
+            }
+            assertTrue("linuxthor_backup.json" in entries)
+            assertTrue("thor_saves/gba_zelda.srm" in entries)
+            assertTrue("thor_saves/gba_zelda.state" in entries)
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun wifiTransferServer_sanitizesPathsAndStreamsAuthenticatedUpload() {
+        val tempRoot = createTempDirectory("linuxthor_wifi_test").toFile()
+        try {
+            val gbaDir = File(tempRoot, "gba").apply { mkdirs() }
+            assertEquals(null, com.linuxthor.app.data.WifiTransferServer.sanitizeFolderName("../etc"))
+            assertEquals(null, com.linuxthor.app.data.WifiTransferServer.sanitizeFolderName("a/b"))
+            assertEquals("gba", com.linuxthor.app.data.WifiTransferServer.sanitizeFolderName("gba"))
+            assertEquals("Mario.gba", com.linuxthor.app.data.WifiTransferServer.sanitizeFileName("../../Mario.gba"))
+            assertEquals(null, com.linuxthor.app.data.WifiTransferServer.sanitizeFileName(".hidden"))
+            assertEquals(null, com.linuxthor.app.data.WifiTransferServer.resolveSafeTargetDir(tempRoot, "../escape"))
+
+            var uploadedPath: String? = null
+            val server = com.linuxthor.app.data.WifiTransferServer(
+                romRootDir = tempRoot,
+                availableFoldersProvider = { listOf("gba", "snes") },
+                onFileUploaded = { _, file -> uploadedPath = file.absolutePath }
+            )
+            val (_, pin) = server.start().getOrThrow()
+            try {
+                // Wrong PIN must be rejected with 403
+                val badConn = java.net.URL("http://127.0.0.1:${server.port}/api/folders?pin=0000")
+                    .openConnection() as java.net.HttpURLConnection
+                assertEquals(403, badConn.responseCode)
+                badConn.disconnect()
+
+                // Valid PIN upload streams file cleanly into gba/
+                val payload = "TEST_GBA_ROM_BYTES_12345".toByteArray()
+                val upConn = java.net.URL(
+                    "http://127.0.0.1:${server.port}/api/upload?folder=gba&filename=TestGame.gba&pin=$pin"
+                ).openConnection() as java.net.HttpURLConnection
+                upConn.requestMethod = "POST"
+                upConn.doOutput = true
+                upConn.setFixedLengthStreamingMode(payload.size)
+                upConn.outputStream.use { it.write(payload) }
+                assertEquals(200, upConn.responseCode)
+                upConn.disconnect()
+
+                val expected = File(gbaDir, "TestGame.gba")
+                assertTrue(expected.exists())
+                assertEquals("TEST_GBA_ROM_BYTES_12345", expected.readText())
+                assertEquals(expected.absolutePath, uploadedPath)
+            } finally {
+                server.stop()
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
+
+    @Test
+    fun nowPlayingHotkeys_providesTailoredEmulatorHints() {
+        assertTrue(com.linuxthor.app.ui.nowPlayingHotkeysFor("Thor Engine (mGBA)").any { "Save" in it.second })
+        assertTrue(com.linuxthor.app.ui.nowPlayingHotkeysFor("RetroArch 64 (Snes9x)").any { "L3 + R3" in it.first })
+        assertTrue(com.linuxthor.app.ui.nowPlayingHotkeysFor("Eden (Switch)").any { "Turnip" in it.second })
+        assertTrue(com.linuxthor.app.ui.nowPlayingHotkeysFor("Custom Unknown Emu").isNotEmpty())
+    }
 }

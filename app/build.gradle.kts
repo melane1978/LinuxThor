@@ -20,8 +20,8 @@ android {
     applicationId = "com.linuxthor.app"
     minSdk = 30
     targetSdk = 35
-    versionCode = 17
-    versionName = "1.3.7"
+    versionCode = 18
+    versionName = "1.4.0"
   }
 
   signingConfigs {
