@@ -49,10 +49,12 @@ import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.PushPin
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.Save
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Star
 import androidx.compose.material.icons.rounded.Stop
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.material.icons.rounded.SystemUpdate
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
@@ -333,7 +335,15 @@ private fun ConsolesPod(
     ) {
         items(platforms, key = { it.id }) { spec ->
             val selected = state.selectedPlatformId == spec.id
-            val count = state.gamesByPlatform[spec.id]?.size ?: 0
+            val platformGames = state.gamesByPlatform[spec.id].orEmpty()
+            val count = platformGames.size
+            val totalBytes = remember(platformGames) { platformGames.sumOf { it.fileSizeBytes } }
+            val countLabel = if (count == 0) {
+                "0 games"
+            } else {
+                val noun = if (count == 1) "game" else "games"
+                "$count $noun • ${ThorViewModel.formatFileSize(totalBytes)}"
+            }
             val pColor = Color(spec.accentColorHex)
 
             Surface(
@@ -382,10 +392,11 @@ private fun ConsolesPod(
                         }
                     }
                     Text(
-                        text = "$count games",
+                        text = countLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = palette.textSecondary,
-                        maxLines = 1
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
                     )
                 }
             }
@@ -2055,6 +2066,8 @@ private fun LibraryTab(
     actions += { viewModel.clearBoxartCache() }
     actions += { viewModel.backupSettingsToStorage() }
     actions += { viewModel.restoreSettingsFromStorage() }
+    actions += { viewModel.backupSavesToSdCard() }
+    actions += { viewModel.toggleWifiTransfer() }
     actions += { viewModel.checkBiosAndKeysStatus() }
     if (state.settings.hiddenGameIds.isNotEmpty()) {
         actions += { viewModel.unhideAllGames() }
@@ -2568,6 +2581,26 @@ private fun LibraryTab(
             }
         }
 
+        val sdSaveBackupIdx = cursor++
+        SettingsFocusBox(
+            focused = isFocused(sdSaveBackupIdx),
+            shape = RoundedCornerShape(20.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            OutlinedButton(
+                onClick = {
+                    viewModel.setSettingsFocusIndex(sdSaveBackupIdx)
+                    viewModel.backupSavesToSdCard()
+                },
+                border = BorderStroke(1.dp, palette.accent.copy(alpha = 0.6f)),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Icon(Icons.Rounded.Save, contentDescription = null, modifier = Modifier.size(16.dp), tint = palette.accent)
+                Spacer(modifier = Modifier.width(6.dp))
+                Text("Backup Saves & Settings → SD Card", fontSize = 11.sp, color = palette.textPrimary, maxLines = 1)
+            }
+        }
+
         state.lastBackupSummary?.let { summary ->
             Text(
                 text = summary,
@@ -2577,6 +2610,104 @@ private fun LibraryTab(
                 overflow = TextOverflow.Ellipsis,
                 modifier = Modifier.padding(horizontal = 4.dp)
             )
+        }
+
+        // Local Wi-Fi ROM & BIOS upload web server card
+        val wifi = state.wifiTransfer
+        val wifiTransferIdx = cursor++
+        SettingsFocusBox(
+            focused = isFocused(wifiTransferIdx),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Surface(
+                color = palette.surface,
+                shape = RoundedCornerShape(10.dp),
+                border = BorderStroke(
+                    1.dp,
+                    if (wifi.isRunning) palette.success else palette.border
+                ),
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Column(
+                    modifier = Modifier.padding(10.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Icon(
+                                imageVector = Icons.Rounded.Wifi,
+                                contentDescription = null,
+                                tint = if (wifi.isRunning) palette.success else palette.accent,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            Text(
+                                text = "Wi-Fi ROM & BIOS Transfer",
+                                style = MaterialTheme.typography.labelMedium,
+                                color = palette.textPrimary,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                        OutlinedButton(
+                            onClick = {
+                                viewModel.setSettingsFocusIndex(wifiTransferIdx)
+                                viewModel.toggleWifiTransfer()
+                            },
+                            border = BorderStroke(
+                                1.dp,
+                                if (wifi.isRunning) palette.danger else palette.accent
+                            ),
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp)
+                        ) {
+                            Text(
+                                text = if (wifi.isRunning) "Stop" else "Start Server",
+                                fontSize = 11.sp,
+                                color = if (wifi.isRunning) palette.danger else palette.accent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        }
+                    }
+
+                    if (wifi.isRunning && wifi.url != null && wifi.pin != null) {
+                        Text(
+                            text = "Open in browser: ${wifi.url}   •   PIN: ${wifi.pin}",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = palette.success,
+                            fontWeight = FontWeight.Bold
+                        )
+                        val receivedInfo = wifi.lastUploadedFile?.let { last ->
+                            "Received ${wifi.uploadedCount} file(s) • Last: $last"
+                        } ?: "Ready — drop ROMs or BIOS files from your PC/Mac browser"
+                        Text(
+                            text = receivedInfo,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    } else if (wifi.errorText != null) {
+                        Text(
+                            text = wifi.errorText,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.danger
+                        )
+                    } else {
+                        Text(
+                            text = "Upload ROMs & BIOS wirelessly over local Wi-Fi without a USB cable.",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = palette.textSecondary
+                        )
+                    }
+                }
+            }
         }
 
         val biosCheckIdx = cursor++

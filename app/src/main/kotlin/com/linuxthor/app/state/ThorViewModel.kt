@@ -30,6 +30,7 @@ import com.linuxthor.app.data.EmulatorOption
 import com.linuxthor.app.data.GitHubReleaseSnapshot
 import com.linuxthor.app.data.GameItem
 import com.linuxthor.app.data.GameLayoutMode
+import com.linuxthor.app.data.GameSortMode
 import com.linuxthor.app.data.InstalledAppInfo
 import com.linuxthor.app.data.LibretroCoreRepository
 import com.linuxthor.app.data.LinuxThemePreset
@@ -42,6 +43,7 @@ import com.linuxthor.app.data.RomScanner
 import com.linuxthor.app.data.SettingsStore
 import com.linuxthor.app.data.SurfaceStyle
 import com.linuxthor.app.data.UserSettings
+import com.linuxthor.app.data.WifiTransferServer
 import com.linuxthor.app.launcher.AppLauncher
 import com.linuxthor.app.launcher.AppUpdater
 import com.linuxthor.app.launcher.EmulatorLauncher
@@ -126,6 +128,15 @@ data class ActiveGameSession(
     val startedAtMs: Long = System.currentTimeMillis()
 )
 
+data class WifiTransferState(
+    val isRunning: Boolean = false,
+    val url: String? = null,
+    val pin: String? = null,
+    val uploadedCount: Int = 0,
+    val lastUploadedFile: String? = null,
+    val errorText: String? = null
+)
+
 data class SuggestedEmulatorOption(
     val option: EmulatorOption,
     val isVerifiedOnDevice: Boolean = false
@@ -197,6 +208,7 @@ data class ThorUiState(
     val launchTroubleshootPrompt: LaunchTroubleshootPrompt? = null,
     val artworkSync: ArtworkSyncState = ArtworkSyncState(),
     val appUpdate: AppUpdateState = AppUpdateState(),
+    val wifiTransfer: WifiTransferState = WifiTransferState(),
     val customConfigPath: String = "/storage/emulated/0/ROMs/${CustomConfigRepository.FILE_NAME}",
     val customConfigVersion: Int = 0
 ) {
@@ -281,10 +293,18 @@ data class ThorUiState(
 
     val currentGames: List<GameItem>
         get() = when (activePod) {
-            BottomPod.CONSOLES -> gamesByPlatform[selectedPlatformId].orEmpty()
-            BottomPod.FAVORITES -> allGames
-                .filter { it.id in settings.favoriteGameIds }
-                .sortedBy { it.cleanTitle.lowercase() }
+            BottomPod.CONSOLES -> ThorViewModel.sortGames(
+                games = gamesByPlatform[selectedPlatformId].orEmpty(),
+                mode = settings.gameSortMode,
+                playTimeSeconds = settings.playTimeSecondsByGameId,
+                recentGameIds = settings.recentGameIds
+            )
+            BottomPod.FAVORITES -> ThorViewModel.sortGames(
+                games = allGames.filter { it.id in settings.favoriteGameIds },
+                mode = settings.gameSortMode,
+                playTimeSeconds = settings.playTimeSecondsByGameId,
+                recentGameIds = settings.recentGameIds
+            )
             BottomPod.RECENT -> {
                 val byId = allGames.associateBy { it.id }
                 settings.recentGameIds.mapNotNull { byId[it] }
@@ -364,6 +384,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     @Volatile
     private var lastLibraryFingerprint: Long? = null
+
+    private var wifiTransferServer: WifiTransferServer? = null
 
     // Live receiver so newly installed, updated, or removed Android apps appear immediately
     private val packageChangeReceiver = object : BroadcastReceiver() {
@@ -516,6 +538,10 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     fun onResumeActivity() {
         val granted = checkStoragePermission()
         val prev = _uiState.value.hasStoragePermission
+        val wasPaused = !_uiState.value.topScreenResumed
+        if (wasPaused) {
+            recordActiveGamePlayTime(clearSession = true)
+        }
         _uiState.update {
             it.copy(
                 hasStoragePermission = granted,
@@ -662,6 +688,7 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
 
     fun clearActiveSession() {
         pendingLaunchCheck = null
+        recordActiveGamePlayTime(clearSession = false)
         _uiState.update {
             it.copy(
                 activeGameSession = null,
@@ -671,6 +698,120 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 oledBlackout = false
             )
         }
+    }
+
+    /** Records elapsed play time (>= 5s, capped at 12h) for the active game session into UserSettings. */
+    private fun recordActiveGamePlayTime(clearSession: Boolean) {
+        val session = _uiState.value.activeGameSession ?: return
+        val elapsedSec = ((System.currentTimeMillis() - session.startedAtMs) / 1000L)
+            .coerceIn(0L, 12L * 3600L)
+        if (clearSession) {
+            _uiState.update { it.copy(activeGameSession = null) }
+        }
+        if (elapsedSec >= 5L) {
+            updateSettings { s ->
+                val prev = s.playTimeSecondsByGameId[session.game.id] ?: 0L
+                s.copy(
+                    playTimeSecondsByGameId = s.playTimeSecondsByGameId + (session.game.id to (prev + elapsedSec))
+                )
+            }
+        }
+    }
+
+    /** Cycles the active game list sort mode (A-Z -> Recent -> Largest -> Most Played). */
+    fun cycleGameSortMode() {
+        triggerNavFeedback()
+        val next = _uiState.value.settings.gameSortMode.next()
+        updateSettings { it.copy(gameSortMode = next) }
+        _uiState.update { it.copy(selectedGameIndex = 0) }
+        postStatus("Sorted by ${next.label}")
+    }
+
+    /** Opens a Google walkthrough/guide search for [game] on the bottom screen while playing on top. */
+    fun openGameGuideOnBottomScreen(game: GameItem, targetDisplayId: Int) {
+        triggerConfirmFeedback()
+        val platformName = PlatformRegistry.findById(game.platformId)?.fullName ?: game.platformId
+        val rawQuery = "${game.cleanTitle} $platformName walkthrough guide"
+        val encoded = java.net.URLEncoder.encode(rawQuery, "UTF-8")
+        val url = "https://www.google.com/search?q=$encoded"
+        val opened = AppLauncher.openUrlOnDisplay(appContext, url, targetDisplayId)
+        if (!opened) {
+            postStatus("No browser app found to open game guide")
+        }
+    }
+
+    /** Toggles the embedded LAN Wi-Fi ROM & BIOS upload web server. */
+    fun toggleWifiTransfer() {
+        triggerConfirmFeedback()
+        if (wifiTransferServer?.isRunning == true) {
+            stopWifiTransfer()
+            return
+        }
+        viewModelScope.launch(Dispatchers.IO) {
+            val roots = _uiState.value.settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val primaryRoot = roots.map { File(it) }
+                .firstOrNull { it.exists() && it.isDirectory && it.canWrite() }
+                ?: File(roots.firstOrNull() ?: "/storage/emulated/0/ROMs").apply { mkdirs() }
+
+            val server = WifiTransferServer(
+                romRootDir = primaryRoot,
+                availableFoldersProvider = {
+                    val discovered = primaryRoot.listFiles()
+                        ?.filter { it.isDirectory && !it.name.startsWith(".") }
+                        ?.map { it.name }
+                        .orEmpty()
+                    val defaults = PlatformRegistry.platforms.mapNotNull { it.folderAliases.firstOrNull() }
+                    (discovered + defaults).distinct()
+                },
+                onFileUploaded = { folder, uploadedFile ->
+                    _uiState.update { st ->
+                        st.copy(
+                            wifiTransfer = st.wifiTransfer.copy(
+                                uploadedCount = st.wifiTransfer.uploadedCount + 1,
+                                lastUploadedFile = "$folder/${uploadedFile.name}"
+                            )
+                        )
+                    }
+                    postStatus("Received via Wi-Fi: $folder/${uploadedFile.name}")
+                    rescanLibrary(userTriggered = false)
+                }
+            )
+
+            val started = server.start()
+            started.onSuccess { (url, pin) ->
+                wifiTransferServer = server
+                _uiState.update {
+                    it.copy(
+                        wifiTransfer = WifiTransferState(
+                            isRunning = true,
+                            url = url,
+                            pin = pin,
+                            uploadedCount = 0,
+                            lastUploadedFile = null,
+                            errorText = null
+                        )
+                    )
+                }
+                postStatus("Wi-Fi Transfer active at $url (PIN $pin)")
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        wifiTransfer = WifiTransferState(
+                            isRunning = false,
+                            errorText = err.message ?: "Failed to start Wi-Fi server"
+                        )
+                    )
+                }
+                postStatus("Wi-Fi Transfer failed: ${err.message ?: "error"}")
+            }
+        }
+    }
+
+    fun stopWifiTransfer() {
+        wifiTransferServer?.stop()
+        wifiTransferServer = null
+        _uiState.update { it.copy(wifiTransfer = WifiTransferState()) }
+        postStatus("Wi-Fi Transfer stopped")
     }
 
     fun setSecondaryDisplayConnected(connected: Boolean) {
@@ -2512,6 +2653,38 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     /**
+     * Bundles settings plus all Thor Engine SRAM/save-state files into a single ZIP backup,
+     * preferring the removable microSD card (/storage/<SD>/LinuxThorBackup/).
+     */
+    fun backupSavesToSdCard() {
+        triggerConfirmFeedback()
+        viewModelScope.launch(Dispatchers.IO) {
+            val settings = _uiState.value.settings
+            val roots = settings.romRootPaths.ifEmpty { RomScanner.detectDefaultRomRoots() }
+            val (targetZip, usedSd) = SettingsStore.resolveSdBackupZipFile(roots, appContext.filesDir)
+            val thorSavesDir = File(appContext.filesDir, "thor_saves")
+            val result = SettingsStore.exportSavesAndSettingsZip(
+                settings = settings,
+                thorSavesDir = thorSavesDir,
+                targetZipFile = targetZip,
+                usedSdCard = usedSd
+            )
+            val msg = result.fold(
+                onSuccess = { res ->
+                    val where = if (res.usedSdCard) "SD card" else "ROMs"
+                    val sizeLabel = formatFileSize(res.totalBytes)
+                    "Backed up settings + ${res.saveFileCount} save file(s) to $where ($sizeLabel): ${res.archiveFile.name}"
+                },
+                onFailure = { err ->
+                    "Save backup failed: ${err.message ?: "unknown error"}"
+                }
+            )
+            _uiState.update { it.copy(lastBackupSummary = msg) }
+            postStatus(msg)
+        }
+    }
+
+    /**
      * Restores settings, favorites, pinned apps, and emulator overrides from <ROMs>/linuxthor_backup.json.
      */
     fun restoreSettingsFromStorage() {
@@ -2636,6 +2809,8 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     override fun onCleared() {
+        wifiTransferServer?.stop()
+        wifiTransferServer = null
         runCatching { appContext.unregisterReceiver(packageChangeReceiver) }
         feedback.release()
         super.onCleared()
@@ -2676,6 +2851,47 @@ class ThorViewModel(application: Application) : AndroidViewModel(application) {
                 bytes >= mb -> String.format(java.util.Locale.US, "%.1f MB", bytes / mb)
                 bytes >= kb -> String.format(java.util.Locale.US, "%.0f KB", bytes / kb)
                 else -> "$bytes B"
+            }
+        }
+
+        /** Formats cumulative play time in seconds into a concise badge (e.g. "45m", "3h 20m"). */
+        fun formatPlayTime(totalSeconds: Long): String {
+            if (totalSeconds <= 0L) return ""
+            val hours = totalSeconds / 3600L
+            val minutes = (totalSeconds % 3600L) / 60L
+            return when {
+                hours > 0L && minutes > 0L -> "${hours}h ${minutes}m"
+                hours > 0L -> "${hours}h"
+                minutes > 0L -> "${minutes}m"
+                else -> "<1m"
+            }
+        }
+
+        /** Sorts a game list by title, recency, file size, or recorded play time. */
+        fun sortGames(
+            games: List<GameItem>,
+            mode: GameSortMode,
+            playTimeSeconds: Map<String, Long>,
+            recentGameIds: List<String>
+        ): List<GameItem> {
+            if (games.size <= 1) return games
+            return when (mode) {
+                GameSortMode.TITLE_ASC -> games.sortedBy { it.cleanTitle.lowercase() }
+                GameSortMode.SIZE_DESC -> games.sortedWith(
+                    compareByDescending<GameItem> { it.fileSizeBytes }
+                        .thenBy { it.cleanTitle.lowercase() }
+                )
+                GameSortMode.PLAY_TIME_DESC -> games.sortedWith(
+                    compareByDescending<GameItem> { playTimeSeconds[it.id] ?: 0L }
+                        .thenBy { it.cleanTitle.lowercase() }
+                )
+                GameSortMode.RECENT -> {
+                    val rank = recentGameIds.withIndex().associate { it.value to it.index }
+                    games.sortedWith(
+                        compareBy<GameItem> { rank[it.id] ?: Int.MAX_VALUE }
+                            .thenBy { it.cleanTitle.lowercase() }
+                    )
+                }
             }
         }
     }
