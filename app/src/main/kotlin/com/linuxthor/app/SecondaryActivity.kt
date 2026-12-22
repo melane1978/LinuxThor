@@ -19,6 +19,7 @@ import androidx.compose.runtime.getValue
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
+import com.linuxthor.app.data.LibretroCoreRepository
 import com.linuxthor.app.player.BuiltInRetroActivity
 import com.linuxthor.app.state.ControlScreen
 import com.linuxthor.app.state.ThorViewModel
@@ -101,9 +102,21 @@ class SecondaryActivity : ComponentActivity() {
                         onOpenApps = { viewModel.openBottomAppsDuringGame() },
                         onOpenMenu = { viewModel.setShowBottomMenuDuringGame(true) },
                         onToggleOledBlackout = { viewModel.setOledBlackout(it) },
-                        onToggleGameMenu = { BuiltInRetroActivity.toggleGameMenu() },
-                        onQuickSave = { BuiltInRetroActivity.triggerQuickSave() },
-                        onQuickLoad = { BuiltInRetroActivity.triggerQuickLoad() },
+                        onToggleGameMenu = {
+                            if (!BuiltInRetroActivity.toggleGameMenu()) {
+                                LibretroCoreRepository.sendCorePackCommand(this, LibretroCoreRepository.CMD_MENU)
+                            }
+                        },
+                        onQuickSave = {
+                            if (!BuiltInRetroActivity.triggerQuickSave()) {
+                                LibretroCoreRepository.sendCorePackCommand(this, LibretroCoreRepository.CMD_QUICK_SAVE)
+                            }
+                        },
+                        onQuickLoad = {
+                            if (!BuiltInRetroActivity.triggerQuickLoad()) {
+                                LibretroCoreRepository.sendCorePackCommand(this, LibretroCoreRepository.CMD_QUICK_LOAD)
+                            }
+                        },
                         onCloseGame = ::closeRunningGame,
                         onReturnHome = ::bringTopLauncherToFront
                     )
@@ -180,9 +193,12 @@ class SecondaryActivity : ComponentActivity() {
             .onFailure { runCatching { startActivity(intent) } }
     }
 
-    /** Closes the active built-in game (saving SRAM) or returns the top screen to LinuxThor. */
+    /** Closes the active built-in or Core Pack game (saving SRAM) or returns the top screen to LinuxThor. */
     private fun closeRunningGame() {
         val closedBuiltIn = BuiltInRetroActivity.closeActiveGame()
+        if (!closedBuiltIn) {
+            LibretroCoreRepository.sendCorePackCommand(this, LibretroCoreRepository.CMD_CLOSE)
+        }
         viewModel.clearActiveSession()
         if (!closedBuiltIn) {
             bringTopLauncherToFront()

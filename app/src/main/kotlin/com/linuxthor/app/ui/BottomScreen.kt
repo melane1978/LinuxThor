@@ -1534,21 +1534,30 @@ private fun EmulatorsTab(
             }
         }
 
-        // Built-in Thor Engine Libretro core versions & online update status (collapsible; auto-closes on tab switch)
+        // Built-in / Core Pack Thor Engine Libretro core versions & online update status
         if (state.bundledCoreStatuses.isNotEmpty()) {
             item(key = "thor_engine_cores") {
                 val updatesCount = state.bundledCoreStatuses.count { it.updateAvailable }
+                val corePack = state.corePackUpdate
+                val highlightUpdate = corePack.updateAvailable || updatesCount > 0
                 Surface(
                     color = palette.surface,
                     shape = RoundedCornerShape(10.dp),
-                    border = BorderStroke(1.dp, if (updatesCount > 0 && state.showCoreStatuses) palette.warning else palette.border),
+                    border = BorderStroke(
+                        1.dp,
+                        if (highlightUpdate && (state.showCoreStatuses || corePack.updateAvailable)) {
+                            palette.warning
+                        } else {
+                            palette.border
+                        }
+                    ),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clickable { viewModel.toggleCoreStatusesPanel() }
                 ) {
                     Column(
                         modifier = Modifier.padding(10.dp),
-                        verticalArrangement = Arrangement.spacedBy(5.dp)
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
                     ) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
@@ -1556,28 +1565,105 @@ private fun EmulatorsTab(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Text(
-                                text = "Thor Engine Cores (${state.bundledCoreStatuses.size})",
+                                text = if (corePack.installedVersion != null) {
+                                    "Thor Engine Cores • Pack v${corePack.installedVersion}"
+                                } else {
+                                    "Thor Engine Cores (${state.bundledCoreStatuses.size})"
+                                },
                                 style = MaterialTheme.typography.labelMedium,
                                 color = palette.accent,
-                                fontWeight = FontWeight.Bold
+                                fontWeight = FontWeight.Bold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f)
                             )
                             Text(
                                 text = when {
+                                    corePack.isDownloading -> "${(corePack.downloadProgress * 100).toInt()}%"
+                                    corePack.updateAvailable && corePack.latestRelease != null ->
+                                        "Pack ${corePack.latestRelease.tagName} ${if (state.showCoreStatuses) "▴" else "▾"}"
                                     updatesCount > 0 -> "$updatesCount update(s) ${if (state.showCoreStatuses) "▴" else "▾"}"
                                     state.showCoreStatuses -> "Hide ▴"
                                     else -> "Tap to view ▾"
                                 },
                                 style = MaterialTheme.typography.labelSmall,
-                                color = if (updatesCount > 0) palette.warning else palette.textSecondary
+                                color = if (highlightUpdate) palette.warning else palette.textSecondary
                             )
                         }
-                        if (state.showCoreStatuses) {
+                        if (state.showCoreStatuses || corePack.isDownloading) {
+                            // One-tap Core Pack checker / installer from melane1978/LinuxThor-Cores
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
+                                val actionLabel = when {
+                                    corePack.isChecking -> "Checking..."
+                                    corePack.isDownloading -> "Downloading..."
+                                    corePack.updateAvailable && corePack.latestRelease != null ->
+                                        if (corePack.installedVersion == null) {
+                                            "Install Core Pack ${corePack.latestRelease.tagName}"
+                                        } else {
+                                            "Update Core Pack → ${corePack.latestRelease.tagName}"
+                                        }
+                                    else -> "Check Core Pack"
+                                }
+                                Box(
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(6.dp))
+                                        .background(
+                                            if (corePack.updateAvailable) palette.accent else palette.surfaceElevated
+                                        )
+                                        .border(
+                                            1.dp,
+                                            if (corePack.updateAvailable) palette.accent else palette.border,
+                                            RoundedCornerShape(6.dp)
+                                        )
+                                        .clickable(enabled = !corePack.isChecking && !corePack.isDownloading) {
+                                            if (corePack.updateAvailable && corePack.latestRelease != null) {
+                                                viewModel.downloadAndInstallCorePackUpdate()
+                                            } else {
+                                                viewModel.checkForCorePackUpdate()
+                                            }
+                                        }
+                                        .padding(horizontal = 8.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = actionLabel,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (corePack.updateAvailable) Color.Black else palette.textPrimary,
+                                        fontWeight = FontWeight.Bold
+                                    )
+                                }
+                                if (corePack.statusText != null) {
+                                    Text(
+                                        text = corePack.statusText,
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = if (corePack.updateAvailable) palette.warning else palette.textSecondary,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                            if (corePack.isDownloading) {
+                                LinearProgressIndicator(
+                                    progress = { corePack.downloadProgress.coerceIn(0f, 1f) },
+                                    color = palette.accent,
+                                    trackColor = palette.border,
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .height(4.dp)
+                                        .clip(RoundedCornerShape(2.dp))
+                                )
+                            }
                             state.bundledCoreStatuses.forEach { core ->
+                                val sourceTag = if (core.fromCorePack) "Pack" else "Built"
                                 val statusLabel = when {
                                     !core.installed -> "Missing"
                                     core.updateAvailable -> "Update ${core.remoteDate.orEmpty()}"
-                                    core.remoteDate != null -> "Up to date (${core.info.bundledDate})"
-                                    else -> "Built ${core.info.bundledDate}"
+                                    core.remoteDate != null -> "Up to date ($sourceTag ${core.info.bundledDate})"
+                                    else -> "$sourceTag ${core.info.bundledDate}"
                                 }
                                 val statusColor = when {
                                     !core.installed -> palette.danger

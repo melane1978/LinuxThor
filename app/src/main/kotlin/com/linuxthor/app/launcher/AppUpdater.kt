@@ -114,14 +114,17 @@ object AppUpdater {
     /**
      * Pure JSON parser for GitHub's `/releases/latest` response so it can be unit tested.
      */
-    fun parseLatestReleaseJson(rawJson: String): ReleaseInfo? {
+    fun parseLatestReleaseJson(
+        rawJson: String,
+        defaultReleasesUrl: String = GITHUB_RELEASES_URL
+    ): ReleaseInfo? {
         return runCatching {
             val obj = JSONObject(rawJson)
             val tag = obj.optString("tag_name", "").trim()
             if (tag.isEmpty()) return null
             val version = tag.removePrefix("v").removePrefix("V")
             val notes = obj.optString("body", "").trim()
-            val htmlUrl = obj.optString("html_url", GITHUB_RELEASES_URL).ifBlank { GITHUB_RELEASES_URL }
+            val htmlUrl = obj.optString("html_url", defaultReleasesUrl).ifBlank { defaultReleasesUrl }
 
             var apkUrl: String? = null
             var apkName: String? = null
@@ -153,9 +156,11 @@ object AppUpdater {
         }.getOrNull()
     }
 
-    fun fetchLatestRelease(): Result<ReleaseInfo> {
+    fun fetchLatestRelease(repo: String = GITHUB_REPO): Result<ReleaseInfo> {
         return runCatching {
-            val conn = (URL(GITHUB_API_LATEST).openConnection() as HttpURLConnection).apply {
+            val apiUrl = "https://api.github.com/repos/$repo/releases/latest"
+            val fallbackHtml = "https://github.com/$repo/releases"
+            val conn = (URL(apiUrl).openConnection() as HttpURLConnection).apply {
                 requestMethod = "GET"
                 connectTimeout = 10_000
                 readTimeout = 12_000
@@ -168,7 +173,8 @@ object AppUpdater {
                     error("GitHub returned HTTP $code")
                 }
                 val body = conn.inputStream.bufferedReader().use { it.readText() }
-                parseLatestReleaseJson(body) ?: error("Could not parse release info from GitHub")
+                parseLatestReleaseJson(body, defaultReleasesUrl = fallbackHtml)
+                    ?: error("Could not parse release info from GitHub")
             } finally {
                 conn.disconnect()
             }

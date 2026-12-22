@@ -940,4 +940,59 @@ class LinuxThorUnitTest {
             tempRoot.deleteRecursively()
         }
     }
+
+    @Test
+    fun libretroCoreRepository_prefersNewerCorePackAndFallsBackToBundled() {
+        val bundled = com.linuxthor.app.data.BundledCoreInfo(
+            coreSo = "libmgba_libretro_android.so",
+            displayName = "mGBA",
+            platformLabel = "GBA",
+            buildbotZip = "mgba_libretro_android.so.zip",
+            bundledDate = "2026-12-18",
+            bundledEpochMs = 1_797_580_800_000L
+        )
+        val newerPack = bundled.copy(
+            bundledDate = "2026-12-22",
+            bundledEpochMs = 1_797_926_400_000L
+        )
+        val olderPack = bundled.copy(
+            bundledDate = "2026-12-10",
+            bundledEpochMs = 1_796_889_600_000L
+        )
+
+        // Newer Core Pack wins over bundled fallback
+        val (selectedNew, useNew) = com.linuxthor.app.data.LibretroCoreRepository.resolveActiveCoreInfo(
+            bundled = bundled,
+            corePack = newerPack,
+            bundledExists = true,
+            corePackExists = true
+        )
+        assertTrue(useNew)
+        assertEquals("2026-12-22", selectedNew.bundledDate)
+
+        // Older Core Pack falls back to newer bundled core
+        val (selectedOld, useOld) = com.linuxthor.app.data.LibretroCoreRepository.resolveActiveCoreInfo(
+            bundled = bundled,
+            corePack = olderPack,
+            bundledExists = true,
+            corePackExists = true
+        )
+        assertEquals(false, useOld)
+        assertEquals("2026-12-18", selectedOld.bundledDate)
+
+        // Missing Core Pack falls back cleanly to bundled core
+        val (selectedMissing, useMissing) = com.linuxthor.app.data.LibretroCoreRepository.resolveActiveCoreInfo(
+            bundled = bundled,
+            corePack = null,
+            bundledExists = true,
+            corePackExists = false
+        )
+        assertEquals(false, useMissing)
+        assertEquals("2026-12-18", selectedMissing.bundledDate)
+
+        // Date-based Core Pack version comparison works with AppUpdater
+        assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2026.12.22", "2026.12.18"))
+        assertTrue(com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2026.12.22.12", "2026.12.22"))
+        assertEquals(false, com.linuxthor.app.launcher.AppUpdater.isNewerVersion("2026.12.22", "2026.12.22"))
+    }
 }
